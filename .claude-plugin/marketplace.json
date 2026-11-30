@@ -22,6 +22,11 @@
       "name": "no-suite-background",
       "source": "./mods/no-suite-background",
       "description": "Suite e build solo in primo piano, una per Bash, con timeout 600000 impostato dalla mod e una coda se la macchina è piena: niente agenti fermi ad aspettare. Compatibile con l'auto mode. Attiva per progetto."
+    },
+    {
+      "name": "lavoro-parallelo",
+      "source": "./skills/lavoro-parallelo",
+      "description": "Chi coordina teammate o subagent tiene attivi in parallelo tutti i task lanciabili, ricontrollando il backlog a ogni evento."
     }
   ]
 }
