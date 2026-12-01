@@ -1,8 +1,10 @@
 {
   "name": "agent-monitor",
-  "version": "0.4.0",
-  "description": "Pannello live degli agenti e delle sessioni di progetto: stato, modello, token, durata e turni, con allarme di soglia e azioni Transcript/Ferma/attach.",
-  "author": { "name": "Indji" },
+  "version": "0.5.0",
+  "description": "Pannello live degli agenti e delle sessioni di progetto: stato, modello, token, durata e turni, con allarme di soglia e azioni Transcript/Ferma/attach (Warp o Terminal.app).",
+  "author": {
+    "name": "Indji"
+  },
   "types": "./types/index.d.ts",
   "userConfig": {
     "alertTokens": {
@@ -28,6 +30,12 @@
       "title": "Registro sessioni",
       "description": "sessioni.json della coordinatrice; vuoto = nessun registro",
       "default": "/Users/indji/Documents/Lavoro/Claude/Projects/Indji/coordinatrice/sessioni.json"
+    },
+    "terminalApp": {
+      "type": "string",
+      "title": "Terminale per l'attach",
+      "description": "auto (terminale in uso: Warp se TERM_PROGRAM=WarpTerminal, altrimenti Terminal.app), warp o terminal",
+      "default": "auto"
     }
   }
 }

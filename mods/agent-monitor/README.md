@@ -20,7 +20,11 @@ Sotto il riepilogo e sopra la tabella degli agenti la sezione **SESSIONI DI PROG
 - **Lettura**: in parallelo agli agenti e al più ogni 10 s, per non lanciare `claude` a ogni aggiornamento.
 - **Dettaglio** della sessione scelta: `id · cwd`, motivo del blocco, esito.
 - **Copia attach**: copia `claude attach <id>` negli appunti. Gli id sono validati come esadecimali.
-- **Apri nel Terminale**: solo nella superficie terminale; apre una nuova finestra di Terminal.app con `osascript`. Se fallisce, avviso e copia dell'attach.
+- **Apri nel terminale**: solo nella superficie terminale; apre `claude attach <id>` in una nuova finestra del terminale in uso (opzione `terminalApp`, default `auto`):
+  - **Warp** (`TERM_PROGRAM=WarpTerminal`, o `terminalApp: warp`): scrive la launch configuration `~/.warp/launch_configurations/agent-monitor-attach.yaml` (riscritta a ogni pressione) e apre `warp://launch/agent-monitor-attach`. Prerequisiti: Warp installato e registrato per gli URI `warp://` (succede al primo avvio di Warp); nessun permesso di Accessibilità. Se la scrittura o l'apertura falliscono, ripiega su Terminal.app.
+  - **Terminal.app** (`Apple_Terminal` e ogni altro terminale, iTerm compreso, o `terminalApp: terminal`): nuova finestra con `osascript`; la prima volta macOS chiede il permesso di Automazione su Terminal.
+  - Se tutto fallisce, avviso e copia dell'attach.
+  - Con `auto` conta il `TERM_PROGRAM` del processo di Claude: una sessione in background (senza terminale proprio) usa Terminal.app; per Warp anche lì, imposta `terminalApp: warp`.
 - Il testo di `/agenti` (fallback) elenca prima le sessioni.
 - I subagent sono etichettati per descrizione (poi nome, poi id); l'id è nella riga di dettaglio.
 
@@ -56,6 +60,7 @@ Quando un agente supera la soglia `alertTokens` (token di input + output), compa
 | `alertTokens` | `200000` | Soglia di token per agente. `0` spegne l'allarme |
 | `refreshMs` | `2000` | Intervallo di aggiornamento in millisecondi. Minimo `500` |
 | `sessionBudget` | `0` | Budget di token della sessione per la barra del riepilogo; `0` la nasconde |
+| `terminalApp` | `auto` | Terminale per **Apri nel terminale**: `auto` (Warp se in uso, altrimenti Terminal.app), `warp`, `terminal` |
 | `sessionsRegistry` | percorso di `sessioni.json` della coordinatrice | Registro delle sessioni; vuoto = nessun registro |
 
 ## Limiti

@@ -118,3 +118,28 @@ export function isAttachId(id: string): boolean {
 export function attachCommand(id: string): string {
   return `claude attach ${id}`
 }
+
+export type TerminalApp = 'warp' | 'terminal'
+export const WARP_LAUNCH = 'agent-monitor-attach'
+
+// Opzione terminalApp ('auto' | 'warp' | 'terminal') e TERM_PROGRAM: Warp solo se forzato o in uso, altrimenti Terminal.app.
+export function pickTerminal(option: unknown, termProgram: string | undefined): TerminalApp {
+  if (option === 'warp' || option === 'terminal') return option
+  return termProgram === 'WarpTerminal' ? 'warp' : 'terminal'
+}
+
+// Launch configuration di Warp che apre una finestra con `claude attach <id>`; l'id va validato prima.
+export function warpLaunchConfig(id: string, cwd: string): string {
+  return [
+    '---',
+    `name: ${WARP_LAUNCH}`,
+    'windows:',
+    '  - tabs:',
+    `      - title: ${JSON.stringify(`claude ${id}`)}`,
+    '        layout:',
+    `          cwd: ${JSON.stringify(cwd)}`,
+    '          commands:',
+    `            - exec: ${attachCommand(id)}`,
+    '',
+  ].join('\n')
+}

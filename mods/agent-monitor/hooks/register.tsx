@@ -5,7 +5,7 @@ import type { AgentSnapshot, AlertedMap, ContextSnapshot, CtxValue, ProjectSessi
 import { ACTIVE, MAIN, addTurn, agentLabel, bar, buildTree, countByStatus, formatCompact, formatDuration, formatTokens, overThreshold, seedAgent, setContext, setModel, shortModel, tokensByModel, totals, usageLevel } from './ledger'
 import type { AgentLike, Row } from './ledger'
 import { agentValue, contextFilePath, contextTokens, ctxCell, ctxText, limitsFrom, mainValue, parseContextFile, zoneOf } from './context'
-import { attachCommand, isAttachId, mergeSessions, parseAgents, parseRegistry } from './sessions'
+import { WARP_LAUNCH, attachCommand, isAttachId, mergeSessions, parseAgents, parseRegistry, pickTerminal, warpLaunchConfig } from './sessions'
 
 // Cambia il tag se cambia la forma del valore: un reload con un altro tag lo legge come assente.
 export const usageAtom = atom({ plugin: 'agent-monitor', key: 'usage' } as const, {} as UsageMap, { shape: 'usage-1' })
@@ -229,6 +229,7 @@ export const register: Register = (on, options) => {
   const limit = Number(opts?.alertTokens ?? 200000)
   const registryPath = typeof opts?.sessionsRegistry === 'string' ? opts.sessionsRegistry : DEFAULT_REGISTRY
   const refreshMs = Math.max(500, Number(opts?.refreshMs ?? 2000) || 2000)
+  const terminalApp = opts?.terminalApp
   on('session.start', async ($, e, next) => {
     stopTimer()
     lastSessionsRead = undefined
@@ -446,9 +447,32 @@ export const register: Register = (on, options) => {
         $.ui.toast(`Id non valido: ${id}`)
         return
       }
-      try {
-        const r = await $.process.run(['osascript', '-e', `tell application "Terminal" to do script "${attachCommand(id)}"`, '-e', 'tell application "Terminal" to activate'])
+      const ok = (r: { exitCode: number }) => {
         if (r.exitCode !== 0) throw new Error(`exit ${r.exitCode}`)
+      }
+      // Warp: launch configuration in ~/.warp/launch_configurations e URI warp://launch (nuova finestra).
+      const openWarp = async () => {
+        const home = await $.env.get('HOME')
+        if (!home) throw new Error('HOME assente')
+        const dir = `${home}/.warp/launch_configurations`
+        ok(await $.process.run(['mkdir', '-p', dir]))
+        await $.fs.write(`${dir}/${WARP_LAUNCH}.yaml`, warpLaunchConfig(id, home))
+        ok(await $.process.run(['open', `warp://launch/${WARP_LAUNCH}`]))
+      }
+      const openTerminalApp = async () => {
+        ok(await $.process.run(['osascript', '-e', `tell application "Terminal" to do script "${attachCommand(id)}"`, '-e', 'tell application "Terminal" to activate']))
+      }
+      try {
+        const termProgram = await $.env.get('TERM_PROGRAM').catch(() => undefined)
+        if (pickTerminal(terminalApp, termProgram) === 'warp') {
+          try {
+            await openWarp()
+            return
+          } catch {
+            // ripiego su Terminal.app
+          }
+        }
+        await openTerminalApp()
       } catch {
         const copied = await copyAttach(id, true)
         $.ui.toast(copied ? 'Terminale non aperto: comando copiato' : 'Terminale non aperto: copia non riuscita')
@@ -492,7 +516,7 @@ export const register: Register = (on, options) => {
           </Text></Box>
           {selSession.state !== 'closed' && <Button key={`attach-copy-${selSession.id}`} label="Copia attach" onPress={() => copyAttach(selSession.id)} />}
           {selSession.state !== 'closed' && e.surface === 'terminal' && (
-            <Button key={`attach-open-${selSession.id}`} label="Apri nel Terminale" onPress={() => openInTerminal(selSession.id)} />
+            <Button key={`attach-open-${selSession.id}`} label="Apri nel terminale" onPress={() => openInTerminal(selSession.id)} />
           )}
         </Box>
         <Box key="detail"><Text dimColor>

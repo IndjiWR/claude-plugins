@@ -14,7 +14,7 @@ const AGENTS = [
   { id: 'a2', parentId: 'a1', status: 'completed', name: 'Figlio', description: 'Figlio desc', type: 't' },
 ]
 
-type Cfg = { agents?: unknown[]; placed?: boolean; answer?: string; dismiss?: boolean; failList?: boolean; failStop?: boolean; agentsJson?: string; failAgentsCmd?: boolean; rejectAgentsCmd?: boolean; registry?: string | null; copy?: unknown; failOsascript?: boolean; home?: string; ctxFiles?: Record<string, string> }
+type Cfg = { agents?: unknown[]; placed?: boolean; answer?: string; dismiss?: boolean; failList?: boolean; failStop?: boolean; agentsJson?: string; failAgentsCmd?: boolean; rejectAgentsCmd?: boolean; registry?: string | null; copy?: unknown; failOsascript?: boolean; failOpen?: boolean; failWrite?: boolean; termProgram?: string; home?: string; ctxFiles?: Record<string, string> }
 const world = (on: On, cfg: Cfg = {}) => {
   mock.store(on)
   // serve a $.turn.complete(...) nei test che riempiono usage: senza handler terminale la chiamata non risolve
@@ -32,6 +32,8 @@ const world = (on: On, cfg: Cfg = {}) => {
     reads: [] as string[],
     copies: [] as { text: string; surface?: string }[],
     scripts: [] as (readonly string[])[],
+    warp: [] as (readonly string[])[],
+    writes: [] as { path: string; text: string }[],
     sessions: undefined as SessionsSnapshot | undefined,
     clock,
   }
@@ -41,6 +43,11 @@ const world = (on: On, cfg: Cfg = {}) => {
     return { value: st.cfg.agents ?? AGENTS } as never
   })
   on('process.run', (_, e) => {
+    if (e.argv[0] === 'open' || e.argv[0] === 'mkdir') {
+      st.warp.push(e.argv)
+      if (st.cfg.failOpen && e.argv[0] === 'open') return { value: { exitCode: 1, stdout: '', stderr: 'no' } } as never
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
     if (e.argv[0] === 'osascript') {
       st.scripts.push(e.argv)
       if (st.cfg.failOsascript) throw new Error('negato')
@@ -52,7 +59,12 @@ const world = (on: On, cfg: Cfg = {}) => {
     if (st.cfg.failAgentsCmd) return { value: { exitCode: 1, stdout: '', stderr: 'boom' } } as never
     return { value: { exitCode: 0, stdout: st.cfg.agentsJson ?? '[]', stderr: '' } } as never
   })
-  on('env.get', () => ({ value: st.cfg.home }) as never)
+  on('env.get', (_, e) => ({ value: (e as { name: string }).name === 'TERM_PROGRAM' ? st.cfg.termProgram : st.cfg.home }) as never)
+  on('fs.write', (_, e) => {
+    if (st.cfg.failWrite) throw new Error('EACCES')
+    st.writes.push({ path: e.path, text: e.text })
+    return { value: undefined } as never
+  })
   on('fs.read', (_, e) => {
     st.reads.push(e.path)
     if (st.cfg.ctxFiles && e.path.includes('/agent-monitor/contesto/')) {
@@ -532,6 +544,18 @@ const SREG = JSON.stringify({
   pf: { nome: 'pf', id: 'e003551f', stato: 'avviata', esito: 'fatto il task 2', esito_ora: '2026-11-12T14:00:00' },
   gone: { nome: 'old', id: 'cccccc01', stato: 'avviata', ora: '2026-11-12T10:00:00', esito: 'finita' },
 })
+const OSA = ['osascript', '-e', 'tell application "Terminal" to do script "claude attach e003551f"', '-e', 'tell application "Terminal" to activate']
+const WARP_DIR = '/Users/u/.warp/launch_configurations'
+const WARP_CFG = `${WARP_DIR}/agent-monitor-attach.yaml`
+const pressOpen = async ($: never, on: On, cfg: Cfg) => {
+  const st = world(on, { agentsJson: SLIVE, registry: SREG, home: '/Users/u', ...cfg })
+  const ui = await openPane($, 'terminal')
+  await ui.press({ key: 'sess-sel-e003551f' })
+  await ui.press({ key: 'attach-open-e003551f' })
+  await ui.unmount()
+  return st
+}
+
 const openPane = async ($: Parameters<typeof run>[0] & { ui: { mount: (i: never) => Promise<Mounted & { press: (q: { key: string }) => Promise<unknown>; unmount: () => Promise<void> }> } }, surface: 'terminal' | 'desktop' = 'terminal', cols = 120) => {
   await run($)
   return $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: cols }, surface } as never)
@@ -606,8 +630,9 @@ test('sessioni: Apri nel Terminale solo su terminal, con osascript', async ($, o
   ui = await openPane($, 'terminal')
   await ui.press({ key: 'sess-sel-e003551f' })
   await ui.press({ key: 'attach-open-e003551f' })
-  expect(st.scripts).toEqual([['osascript', '-e', 'tell application "Terminal" to do script "claude attach e003551f"', '-e', 'tell application "Terminal" to activate']])
+  expect(st.scripts).toEqual([OSA])
   expect(st.copies).toEqual([])
+  expect(st.warp).toEqual([])
   await ui.unmount()
 })
 
@@ -786,4 +811,55 @@ test('riga sessione: ctx dopo il progetto, assente senza context, invariata a 40
   ui = await openPane($, 'terminal', 40)
   expect((await ui.find({ type: 'Text', text: /● a/ }))?.text).not.toContain('ctx')
   await ui.unmount()
+})
+
+test('apri: da Warp scrive la launch configuration e apre warp://launch', async ($, on) => {
+  const st = await pressOpen($ as never, on, { termProgram: 'WarpTerminal' })
+  expect(st.warp).toEqual([['mkdir', '-p', WARP_DIR], ['open', 'warp://launch/agent-monitor-attach']])
+  expect(st.writes.length).toBe(1)
+  expect(st.writes[0].path).toBe(WARP_CFG)
+  expect(st.writes[0].text).toContain('name: agent-monitor-attach')
+  expect(st.writes[0].text).toContain('cwd: "/Users/u"')
+  expect(st.writes[0].text).toContain('- exec: claude attach e003551f')
+  expect(st.scripts).toEqual([])
+  expect(st.copies).toEqual([])
+})
+
+for (const tp of ['Apple_Terminal', 'iTerm.app', undefined]) {
+  test(`apri: TERM_PROGRAM ${tp ?? 'assente'} usa Terminal.app`, async ($, on) => {
+    const st = await pressOpen($ as never, on, { termProgram: tp })
+    expect(st.scripts).toEqual([OSA])
+    expect(st.warp).toEqual([])
+    expect(st.writes).toEqual([])
+  })
+}
+
+test('apri: Warp che non si apre ripiega su Terminal.app', async ($, on) => {
+  const st = await pressOpen($ as never, on, { termProgram: 'WarpTerminal', failOpen: true })
+  expect(st.scripts).toEqual([OSA])
+  expect(st.copies).toEqual([])
+})
+
+test('apri: launch configuration non scritta ripiega su Terminal.app', async ($, on) => {
+  const st = await pressOpen($ as never, on, { termProgram: 'WarpTerminal', failWrite: true })
+  expect(st.warp.filter((a) => a[0] === 'open')).toEqual([])
+  expect(st.scripts).toEqual([OSA])
+})
+
+test('apri: Warp e Terminal.app falliscono, avviso e copia', async ($, on) => {
+  const st = await pressOpen($ as never, on, { termProgram: 'WarpTerminal', failOpen: true, failOsascript: true })
+  expect(st.toasts).toContain('Terminale non aperto: comando copiato')
+  expect(st.copies).toEqual([{ text: 'claude attach e003551f', surface: 'terminal' }])
+})
+
+test('apri: terminalApp=terminal forza Terminal.app anche da Warp', { options: { terminalApp: 'terminal' } }, async ($, on) => {
+  const st = await pressOpen($ as never, on, { termProgram: 'WarpTerminal' })
+  expect(st.scripts).toEqual([OSA])
+  expect(st.warp).toEqual([])
+})
+
+test('apri: terminalApp=warp forza Warp anche senza TERM_PROGRAM', { options: { terminalApp: 'warp' } }, async ($, on) => {
+  const st = await pressOpen($ as never, on, {})
+  expect(st.warp.map((a) => a[0])).toEqual(['mkdir', 'open'])
+  expect(st.scripts).toEqual([])
 })
