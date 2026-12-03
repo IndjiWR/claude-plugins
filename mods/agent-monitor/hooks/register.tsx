@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register, StateDollar, Timer } from 'claude-code'
 
 import type { AgentSnapshot, AlertedMap, ContextSnapshot, CtxValue, ProjectSession, SessionContext, SessionsSnapshot, TokenCounts, UsageMap } from '../types'
+import { hasLimits, isStale, limitColor, limitLine, limitsText, localOffset, pickLimits } from './ratelimits'
 import { ACTIVE, MAIN, addTurn, agentLabel, bar, buildTree, countByStatus, formatCompact, formatDuration, formatTokens, overThreshold, seedAgent, setContext, setModel, shortModel, tokensByModel, totals, usageLevel } from './ledger'
 import type { AgentLike, Row } from './ledger'
 import { agentValue, contextFilePath, contextTokens, ctxCell, ctxText, limitsFrom, mainValue, parseContextFile, zoneOf } from './context'
@@ -94,7 +95,7 @@ type Ctx = StateDollar & {
   process: { run: (argv: string[], init?: { timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }> }
   fs: { read: (path: string) => Promise<string>; write: (path: string, text: string) => Promise<void> }
   env: { get: (name: string) => Promise<string | undefined> }
-  session: { id: () => Promise<string>; usage: () => Promise<{ context: { tokens?: number; window: number; percent?: number } }> }
+  session: { id: () => Promise<string>; usage: () => Promise<{ context: { tokens?: number; window: number; percent?: number }; rateLimits?: readonly { kind: string; percentUsed: number; resetsAt?: string }[] }> }
   config: { list: () => Promise<readonly { key: string; value: unknown }[]> }
   clock: { now: () => Promise<number>; every: (ms: number, fn: () => void) => Timer }
 }
@@ -124,10 +125,14 @@ async function refreshContext($: Ctx) {
   const readLimits = lastLimitsRead === undefined || now - lastLimitsRead >= SESSIONS_MIN_MS
   if (readLimits) lastLimitsRead = now
   const [usage, rows] = await Promise.all([$.session.usage().catch(() => undefined), readLimits ? $.config.list().catch(() => undefined) : undefined])
+  const rate = pickLimits(usage?.rateLimits)
   await update($, contextAtom, (c) => ({
     main: usage ? { tokens: usage.context.tokens, window: usage.context.window, percent: usage.context.percent } : c.main,
     limits: rows ? (limitsFrom(rows) ?? null) : c.limits,
     at: now,
+    // una lettura vuota (nessuna risposta ancora) non cancella l'ultima buona
+    // una finestra assente nella lettura tiene quella precedente
+    rate: hasLimits(rate) ? { ...c.rate, ...rate } : c.rate,
   }))
 }
 
@@ -259,6 +264,15 @@ export const register: Register = (on, options) => {
     return r
   }).catch(($, e, next) => next(e))
 
+  // Limiti d'uso spinti dal motore quando una finestra si muove di un punto: niente polling, zero token.
+  on('session.measure', async ($, e, next) => {
+    if (e.changed.includes('rateLimits')) {
+      const rate = pickLimits(e.rateLimits)
+      if (hasLimits(rate)) await update($, contextAtom, (c) => ({ ...c, rate: { ...c.rate, ...rate } }))
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   // Streaming: i pezzi passano intatti e il risultato è quello di next(e); lo stato si aggiorna dopo, senza poterlo cambiare.
   on('turn.step', async function* ($, e, next) {
     const r = yield* next(e)
@@ -320,6 +334,7 @@ export const register: Register = (on, options) => {
       text:
         `Il pannello non si apre qui (${opened.reason}).\n` +
         (sessions.length > 0 ? sessionText(sessions) + '\n' : '') +
+        (hasLimits(ctx.rate) ? limitsText(ctx.rate, now, localOffset) + '\n' : '') +
         textSummary(buildTree(agents, usage, now), totals(usage), ctxOf) +
         (stale ? '\nelenco non aggiornato' : ''),
     }
@@ -409,6 +424,14 @@ export const register: Register = (on, options) => {
     const level = LEVEL_COLOR[usageLevel(total, budget)]
     const budgetText = budget > 0 ? `Token ▕${bar(total, budget, 20)}▏ ${formatCompact(total)} / ${formatCompact(budget)}` : `Token ${formatCompact(total)}`
     const models = tokensByModel(usage).filter((m) => m.tokens > 0)
+    // Limiti d'uso: nascosti se il motore non ne ha (chiave API, prima risposta); n/d per la finestra che manca.
+    const rate = ctxSnap.rate
+    const rateRows = hasLimits(rate)
+      ? [
+          { key: 'five_hour', label: '5 ore', l: rate.fiveHour },
+          { key: 'seven_day', label: 'Settimana', l: rate.sevenDay },
+        ]
+      : []
 
     const stop = async (r: Row) => {
       let answer: string
@@ -542,6 +565,11 @@ export const register: Register = (on, options) => {
           <Box key="budget"><Text color={level}>
             {budgetText}
           </Text></Box>
+          {rateRows.map((x) => (
+            <Box key={`rate-${x.key}`}><Text color={isStale(x.l, now) ? undefined : limitColor(x.l!.percent)} dimColor={isStale(x.l, now) || undefined}>
+              {limitLine(x.label, x.l, now, localOffset, narrow ? 10 : 20)}
+            </Text></Box>
+          ))}
           {models.length > 0 && (
             <Box key="models"><Text dimColor>
               {models.map((m) => `${cap(m.model)} ${formatCompact(m.tokens)}`).join(' · ')}

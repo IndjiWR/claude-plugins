@@ -5,6 +5,7 @@ Mod per Claude Code: un pannello live accanto alla chat con gli agenti della ses
 ## Cosa mostra
 
 - **Riepilogo** in un riquadro: conteggi per gruppo (attivi, in attesa, in coda, finiti, errori; solo quelli non zero), token totali con barra sul budget di sessione (se `sessionBudget` > 0) e token per modello.
+- **Limiti d'uso** dell'abbonamento, nel riepilogo: due barre, finestra di **5 ore** e **settimana**, con percentuale e ora del reset (oggi `08:30`, altri giorni `gio 10/12 07:00`). Vedi sotto.
 - **Tabella** con una riga per agente sotto la **Sessione principale**: stato, nome ad albero, modello, token con barra (colorata per soglia: verde, giallo, rosso rispetto ad `alertTokens`), **CTX** (contesto usato, vedi sotto), durata e turni. Gli agenti finiti sono in grigio.
 - **Selezione**: il pulsante a sinistra della riga (`▸` selezionato, `○` altrimenti) sceglie l'agente. All'apertura è selezionato il primo agente attivo. Sotto la tabella la barra azioni mostra **Transcript** e **Ferma** per l'agente scelto, con il dettaglio `in · out · cache`.
 - Su pannelli stretti la tabella si riduce: sotto 70 colonne spariscono TURNI e la barra dei token; sotto 53 sparisce CTX; sotto 50 restano solo glifo di stato, nome e token.
@@ -38,6 +39,17 @@ La colonna **CTX** (8 caratteri, dopo TOKEN) mostra quanto contesto usa ogni rig
 - **Zone**: `nor`, `mor` (morbida), `dur` (dura), `mar` (margine di sicurezza superato), calcolate con le soglie di auto-clear-context lette da `/config`: morbida = `threshold`, dura = max(`hardThreshold`, morbida + 10) fino a 95, margine = dura + 15 fino a 95. Colori: zona normale col testo normale, morbida gialla, dura rossa, margine rosso in grassetto. Senza auto-clear-context (o con soglia morbida <= 0) non c'è zona: solo la percentuale.
 - **Subagent**: la percentuale si mostra solo a parità di modello con la sessione principale (stessa finestra); con un altro modello compaiono i token compatti, senza dato `—`.
 - **Limiti**: gli override di `/soglia` non sono visti (valgono solo le soglie di `/config`); le sessioni di progetto compaiono con il contesto solo se hanno agent-monitor installato; i file stanno in `~/.claude/agent-monitor/contesto/<id del job>.json`.
+
+## Limiti d'uso
+
+Le barre **5 ore** e **Settimana** mostrano gli stessi dati di `/usage` (sessione corrente e settimana, tutti i modelli).
+
+- **Fonte**: `rateLimits` del motore (`$.session.usage()` ed evento `session.measure`), cioè le finestre che l'API riporta a ogni risposta. Zero token: nessuna chiamata al modello.
+- **Aggiornamento**: spinto dal motore quando una finestra si muove di un punto (`session.measure`), più la lettura del contesto che il pannello già fa a ogni `refreshMs` mentre è aperto. Una lettura vuota non cancella l'ultima buona, e una finestra assente da una lettura tiene il valore precedente.
+- **Colori**: verde sotto il 70%, giallo dal 70%, rosso dal 90%.
+- **Fallback**: senza dato (chiave API invece dell'abbonamento, nessuna risposta ancora) le barre non compaiono; se manca una sola finestra quella riga dice `n/d`; a reset passato `n/d · reset passato` fino alla risposta successiva.
+- Il testo di `/agenti` (fallback) ha la riga `Limiti d'uso: 5 ore 33% (reset 08:30) · settimana 3% (reset …)`.
+- **Limiti**: la percentuale è quella dell'ultima risposta dell'API ricevuta da questa sessione, quindi può restare indietro di qualche punto rispetto a `/usage` se altre sessioni consumano nel frattempo; la riga «settimana Fable» di `/usage` non è esposta dal motore.
 
 ## Comandi
 
