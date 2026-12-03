@@ -863,3 +863,84 @@ test('apri: terminalApp=warp forza Warp anche senza TERM_PROGRAM', { options: { 
   expect(st.warp.map((a) => a[0])).toEqual(['mkdir', 'open'])
   expect(st.scripts).toEqual([])
 })
+
+// --- limiti d'uso (5 ore e settimana) ---
+const RL = [
+  { kind: 'five_hour', percentUsed: 33, resetsAt: '2026-12-03T07:30:00.000Z' },
+  { kind: 'seven_day', percentUsed: 92, resetsAt: '2026-12-10T06:00:00.000Z' },
+]
+const rlWorld = (on: On, rateLimits: unknown, cfg: Cfg = {}) => {
+  const cur = { rateLimits }
+  const st = world(on, cfg)
+  on('session.usage', () => ({ value: { context: { tokens: 10, window: 1000, percent: 1 }, rateLimits: cur.rateLimits } }) as never)
+  return { ...st, cur }
+}
+
+test('limiti d uso: due barre con percentuale, reset e colore per soglia', async ($, on) => {
+  rlWorld(on, RL)
+  await run($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const five = await tx(ui, 'rate-five_hour')
+  const week = await tx(ui, 'rate-seven_day')
+  expect(five?.text).toMatch(/^5 ore +▕█+.*▏ +33% · reset /)
+  expect(five?.props.color).toBe('success')
+  expect(week?.text).toMatch(/^Settimana▕.*▏ +92% · reset \w{3} 10\/12 /)
+  expect(week?.props.color).toBe('error')
+  await ui.unmount()
+})
+
+test('limiti d uso: senza dato le barre non compaiono, nessun errore', async ($, on) => {
+  rlWorld(on, [])
+  await run($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'rate-five_hour' })).toBeUndefined()
+  expect(await ui.find({ key: 'rate-seven_day' })).toBeUndefined()
+  expect((await tx(ui, 'label-main'))?.text).toContain('Sessione principale')
+  await ui.unmount()
+})
+
+test('limiti d uso: una finestra mancante è n/d, attenuata', async ($, on) => {
+  rlWorld(on, [RL[1]])
+  await run($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const five = await tx(ui, 'rate-five_hour')
+  expect(five?.text).toBe('5 ore     n/d')
+  expect(five?.props.dimColor).toBe(true)
+  await ui.unmount()
+})
+
+test('limiti d uso: una lettura vuota non cancella l ultima buona', async ($, on) => {
+  const st = rlWorld(on, RL)
+  await run($)
+  st.cur.rateLimits = []
+  await st.clock.advance(2000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await tx(ui, 'rate-five_hour'))?.text).toContain('33%')
+  await ui.unmount()
+})
+
+test('limiti d uso: session.measure aggiorna le barre senza polling', async ($, on) => {
+  rlWorld(on, [])
+  on('session.measure', (_, e) => ({ changed: (e as { changed: unknown }).changed }) as never)
+  await run($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'rate-five_hour' })).toBeUndefined()
+  await $.session.measure({ context: { window: 1000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 75, resetsAt: '2026-12-03T07:30:00.000Z' }], changed: ['rateLimits'] } as never)
+  const five = await tx(ui, 'rate-five_hour')
+  expect(five?.text).toContain('75%')
+  expect(five?.props.color).toBe('warning')
+  expect((await tx(ui, 'rate-seven_day'))?.text).toBe('Settimana n/d')
+  await ui.unmount()
+})
+
+test('limiti d uso: fallback testuale con la riga dei limiti; assente senza dato', async ($, on) => {
+  rlWorld(on, RL, { placed: false })
+  const r = (await run($)) as { text: string }
+  expect(r.text).toMatch(/Limiti d'uso: 5 ore 33% \(reset .+\) · settimana 92% \(reset .+\)\n/)
+})
+
+test('limiti d uso: fallback testuale senza dato non ha la riga', async ($, on) => {
+  rlWorld(on, undefined, { placed: false })
+  const r = (await run($)) as { text: string }
+  expect(r.text).not.toContain("Limiti d'uso")
+})

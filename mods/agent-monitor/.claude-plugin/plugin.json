@@ -1,7 +1,7 @@
 {
   "name": "agent-monitor",
-  "version": "0.5.0",
-  "description": "Pannello live degli agenti e delle sessioni di progetto: stato, modello, token, durata e turni, con allarme di soglia e azioni Transcript/Ferma/attach (Warp o Terminal.app).",
+  "version": "0.6.0",
+  "description": "Pannello live degli agenti e delle sessioni di progetto: stato, modello, token, durata e turni, limiti d'uso 5 ore e settimana, allarme di soglia e azioni Transcript/Ferma/attach (Warp o Terminal.app).",
   "author": {
     "name": "Indji"
   },

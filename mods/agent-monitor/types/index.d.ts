@@ -12,7 +12,9 @@ export type CtxValue = { percent?: number; tokens?: number; zone?: Zone }
 export type ProjectSession = { id: string; name: string; project: string; cwd?: string; state: SessionState; reason?: string; esito?: string; esitoOra?: string; sessionId?: string; context?: CtxValue }
 export type MainContext = { tokens?: number; window: number; percent?: number }
 export type SessionContext = { tokens?: number; window?: number; percent?: number; zone: Zone | null; at: number }
-export type ContextSnapshot = { main?: MainContext; limits: Limits | null; at: number }
+export type UsageLimit = { percent: number; resetsAt?: number }
+export type UsageLimits = { fiveHour?: UsageLimit; sevenDay?: UsageLimit }
+export type ContextSnapshot = { main?: MainContext; limits: Limits | null; at: number; rate?: UsageLimits }
 
 declare module 'claude-code' {
   interface PluginState {
