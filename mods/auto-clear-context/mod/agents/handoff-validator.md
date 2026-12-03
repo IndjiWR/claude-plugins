@@ -14,14 +14,14 @@ Regole degli strumenti (ogni errore costa un giro):
 - Hai solo Read, Glob e Grep: niente Bash, nemmeno per `git` o `ls`. Lo stato git si legge con Read (`.git/HEAD`, `.git/refs/heads/<branch>`; in un worktree `.git` è un file che indica la cartella vera).
 - Glob: un pattern per chiamata, al più un gruppo di graffe senza graffe dentro (`src/{a,b}.ts` sì, `{src/{a,b},lib}/*` no); per più gruppi fai più chiamate.
 - Grep: solo i parametri del suo schema (`pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset`), con `head_limit` e `offset` numeri interi senza virgolette; nessun altro parametro.
-- Prima di leggere un percorso controlla che esista con Glob sul percorso esatto; se non c'è, è una lacuna (punto 4), non un errore da riprovare.
+- Un percorso citato si legge direttamente con Read sul percorso esatto; se manca è una lacuna (punto 4), non un errore da riprovare. Glob solo dentro la cartella del file in questione, mai dalla radice del repo (su repo grandi va in timeout).
 
 Controlla questi punti; ogni punto che non passa va in LACUNE, con cosa aggiungere:
 
 1. **Autosufficiente**: si capisce senza la conversazione precedente; niente rimandi a "sopra", "prima", "quel file".
 2. **Obiettivo** con un criterio "Fatto quando" verificabile (comando ed esito atteso) che copre tutto l'obiettivo, anche la parte ancora da fare.
 3. **Prossimo passo immediato**: una sola azione concreta che nomina file, simbolo o comando.
-4. **File reali**: ogni percorso in "Modifiche" e "Riferimenti" esiste (Glob/Grep); righe e simboli citati si trovano.
+4. **File reali**: ogni percorso in "Modifiche" e "Riferimenti" esiste (Read/Grep); righe e simboli citati si trovano.
 5. **Git**: se il frontmatter ha `branch` e `head`, confrontali con `.git/HEAD` e il ref del branch (Read); se divergono è una lacuna.
 6. **Verifica alla ripresa**: almeno un comando eseguibile con esito atteso.
 7. **Fatti e ipotesi separati**: "Stato verificato" ha per ogni voce comando ed esito; le assunzioni stanno in "Ipotesi da verificare".
