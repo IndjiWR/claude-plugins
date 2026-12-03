@@ -25,7 +25,8 @@ test('pickLimits: assente, vuoto o malformato dà oggetto vuoto o finestre senza
   expect(pickLimits([{ kind: 'seven_day', percentUsed: 4, resetsAt: 'boh' }])).toEqual({ sevenDay: { percent: 4 } })
 })
 
-test('formatReset: ora locale se entro 24 ore, altrimenti giorno e data', () => {
+test('formatReset: solo ora se oggi (giorno locale), altrimenti giorno e data', () => {
+  expect(formatReset(Date.parse('2026-12-04T00:00:00.000Z'), NOW, ROME)).toBe('ven 4/12 01:00')
   expect(formatReset(Date.parse('2026-12-03T07:30:00.000Z'), NOW, ROME)).toBe('08:30')
   expect(formatReset(Date.parse('2026-12-10T06:00:00.000Z'), NOW, ROME)).toBe('gio 10/12 07:00')
   expect(formatReset(Date.parse('2026-12-03T07:30:00.000Z'), NOW, 0)).toBe('07:30')
@@ -43,7 +44,7 @@ test('limitLine: barra, percentuale e reset', () => {
 test('limitLine: n/d se manca o se il reset è passato', () => {
   expect(limitLine('Settimana', undefined, NOW, ROME, 10)).toBe('Settimana n/d')
   const past = { percent: 80, resetsAt: NOW - 1000 }
-  expect(limitLine('5 ore', past, NOW, ROME, 10)).toBe('5 ore     n/d · reset avvenuto, in attesa di una nuova lettura')
+  expect(limitLine('5 ore', past, NOW, ROME, 10)).toBe('5 ore     n/d · reset passato')
   expect(limitLine('5 ore', { percent: 7 }, NOW, ROME, 10)).toBe('5 ore    ▕▋         ▏   7%')
 })
 

@@ -125,12 +125,14 @@ async function refreshContext($: Ctx) {
   const readLimits = lastLimitsRead === undefined || now - lastLimitsRead >= SESSIONS_MIN_MS
   if (readLimits) lastLimitsRead = now
   const [usage, rows] = await Promise.all([$.session.usage().catch(() => undefined), readLimits ? $.config.list().catch(() => undefined) : undefined])
+  const rate = pickLimits(usage?.rateLimits)
   await update($, contextAtom, (c) => ({
     main: usage ? { tokens: usage.context.tokens, window: usage.context.window, percent: usage.context.percent } : c.main,
     limits: rows ? (limitsFrom(rows) ?? null) : c.limits,
     at: now,
     // una lettura vuota (nessuna risposta ancora) non cancella l'ultima buona
-    rate: usage && hasLimits(pickLimits(usage.rateLimits)) ? pickLimits(usage.rateLimits) : c.rate,
+    // una finestra assente nella lettura tiene quella precedente
+    rate: hasLimits(rate) ? { ...c.rate, ...rate } : c.rate,
   }))
 }
 
@@ -266,7 +268,7 @@ export const register: Register = (on, options) => {
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('rateLimits')) {
       const rate = pickLimits(e.rateLimits)
-      if (hasLimits(rate)) await update($, contextAtom, (c) => ({ ...c, rate }))
+      if (hasLimits(rate)) await update($, contextAtom, (c) => ({ ...c, rate: { ...c.rate, ...rate } }))
     }
     return next(e)
   }).catch(($, e, next) => next(e))

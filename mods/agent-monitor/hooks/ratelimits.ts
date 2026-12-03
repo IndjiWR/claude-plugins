@@ -9,7 +9,6 @@ type RawLimit = { kind: string; percentUsed: number; resetsAt?: string }
 
 const KINDS: Record<string, keyof UsageLimits> = { five_hour: 'fiveHour', seven_day: 'sevenDay' }
 const DAYS = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab']
-const DAY_MS = 86_400_000
 const LABEL_W = 9
 
 export function pickLimits(raw: readonly RawLimit[] | undefined): UsageLimits {
@@ -34,8 +33,9 @@ export const localOffset: Offset = (ms) => new Date(ms).getTimezoneOffset()
 export function formatReset(resetMs: number, nowMs: number, offsetMin: Offset): string {
   const off = typeof offsetMin === 'number' ? offsetMin : offsetMin(resetMs)
   const d = new Date(resetMs - off * 60_000)
+  const n = new Date(nowMs - (typeof offsetMin === 'number' ? offsetMin : offsetMin(nowMs)) * 60_000)
   const hm = `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`
-  if (resetMs - nowMs < DAY_MS) return hm
+  if (d.toISOString().slice(0, 10) === n.toISOString().slice(0, 10)) return hm
   return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()}/${two(d.getUTCMonth() + 1)} ${hm}`
 }
 
@@ -55,7 +55,7 @@ export function isStale(l: UsageLimit | undefined, nowMs: number): boolean {
 export function limitLine(label: string, l: UsageLimit | undefined, nowMs: number, offsetMin: Offset, width: number): string {
   const head = label.padEnd(LABEL_W)
   if (!l) return `${head} n/d`
-  if (isStale(l, nowMs)) return `${head} n/d · reset avvenuto, in attesa di una nuova lettura`
+  if (isStale(l, nowMs)) return `${head} n/d · reset passato`
   const reset = l.resetsAt !== undefined ? ` · reset ${formatReset(l.resetsAt, nowMs, offsetMin)}` : ''
   return `${head}▕${bar(l.percent, 100, width)}▏ ${`${l.percent}%`.padStart(4)}${reset}`
 }

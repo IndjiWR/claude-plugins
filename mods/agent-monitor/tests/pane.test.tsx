@@ -944,3 +944,14 @@ test('limiti d uso: fallback testuale senza dato non ha la riga', async ($, on) 
   const r = (await run($)) as { text: string }
   expect(r.text).not.toContain("Limiti d'uso")
 })
+
+test('limiti d uso: session.measure con una sola finestra non cancella l altra', async ($, on) => {
+  rlWorld(on, RL)
+  on('session.measure', (_, e) => ({ changed: (e as { changed: unknown }).changed }) as never)
+  await run($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await $.session.measure({ context: { window: 1000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 40, resetsAt: '2026-12-03T07:30:00.000Z' }], changed: ['rateLimits'] } as never)
+  expect((await tx(ui, 'rate-five_hour'))?.text).toContain('40%')
+  expect((await tx(ui, 'rate-seven_day'))?.text).toContain('92%')
+  await ui.unmount()
+})
