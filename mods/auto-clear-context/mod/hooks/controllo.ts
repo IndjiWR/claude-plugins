@@ -20,10 +20,6 @@ const REQUIRED = [
 const PATH_SECTIONS = ['Modifiche', 'Riferimenti']
 export const MAX_CHARS = 9_000
 
-// Estensioni di un nome nudo (senza `/`): solo queste, così `agent.spawn` o `session.start` non sembrano file.
-const BARE_EXT = new Set(
-  'md mdx ts tsx js jsx mjs cjs json jsonl py sh zsh bash yml yaml toml txt html css scss png jpg jpeg gif svg webp mp4 webm mov wav mp3 pdf csv tsv lock rs go java kt swift c h cpp hpp rb php sql xml ini cfg conf env log ipynb'.split(' '),
-)
 // Righe in cui un percorso può mancare di proposito: file rimossi, da creare, spostati; «Non committato» ha il suo controllo.
 const SKIP_LINE = /rimoss|eliminat|cancellat|non esist|da creare|va creat|spostat|rinominat|removed|deleted|non committato/i
 const NOT_PATH = /[\s*?[\]{}()<>$"'=,;|!^`\\]|:\/\//
@@ -68,7 +64,8 @@ export const pathOf = (raw: string): string | undefined => {
   if (path === '' || NOT_PATH.test(path) || path.startsWith('-') || path.startsWith('~') || path.includes('...')) return undefined
   const last = path.replace(/\/+$/, '').split('/').at(-1) ?? ''
   const ext = /\.([A-Za-z][A-Za-z0-9]{0,9})$/.exec(last)?.[1]
-  if (!path.includes('/')) return ext !== undefined && BARE_EXT.has(ext.toLowerCase()) ? path : undefined
+  // Nomi nudi senza `/` (`register.tsx`, `SKILL.md`, `Node.js`): non si controllano, troppi falsi «non trovato».
+  if (!path.includes('/')) return undefined
   if (path.replace(/\//g, '') === '') return undefined
   // Con `/`: un file con estensione, una cartella con `/` finale, o un percorso esplicito (assoluto, ./, ../).
   // Senza nessuno dei tre è più spesso un branch (`origin/main`) o un modulo (`claude-code/testing`).
@@ -92,10 +89,13 @@ export const handoffChecks = (text: string) => {
   if (head === undefined && !/nessun repo/i.test(branch ?? '')) gaps.push('frontmatter senza head')
   if (text.length > MAX_CHARS) gaps.push(`handoff di ${text.length} caratteri: massimo 9.000`)
   const paths: CitedPath[] = []
+  let isDeclaredClean = false
   for (const section of sections) {
     const wanted = PATH_SECTIONS.find(name => norm(section.name).startsWith(norm(name)))
     if (wanted === undefined) continue
     for (const line of section.lines) {
+      const uncommitted = /non committat[oi]\s*:\s*(.*)$/i.exec(line)?.[1]
+      if (wanted === 'Modifiche' && uncommitted !== undefined && /^[\s*_`"«]*nessuno\b/i.test(uncommitted)) isDeclaredClean = true
       if (SKIP_LINE.test(line)) continue
       const found = [...line.matchAll(/`([^`\n]+)`/g)].map(match => pathOf(match[1] ?? '')).filter((path): path is string => path !== undefined)
       const dirs = [...new Set(found.filter(path => path.includes('/')).map(path => dirOf(path)).filter(dir => dir !== ''))]
@@ -105,7 +105,7 @@ export const handoffChecks = (text: string) => {
       }
     }
   }
-  return { gaps, paths, branch, head }
+  return { gaps, paths, branch, head, isDeclaredClean }
 }
 
 // I file di `git status --short`, senza `.claude/handoff/` (e `.claude/` intera quando git la riassume) né `.DS_Store`.
@@ -205,7 +205,9 @@ export async function checkHandoff($: EngineInterface, path: string, cwd: string
   if (head.ok && checks.head !== undefined && !sameHead(checks.head, head.out.trim())) {
     gaps.push(`head nel frontmatter «${checks.head}», in git «${head.out.trim()}»`)
   }
-  const status = await git($, base, ['status', '--short'])
+  // File sporchi non citati: lacuna solo se l'handoff dichiara l'albero pulito («Non committato: nessuno»);
+  // altrimenti possono essere di altri (worktree condiviso).
+  const status = checks.isDeclaredClean ? await git($, base, ['status', '--short']) : { ok: false, out: '' }
   if (status.ok) {
     for (const dirty of dirtyFiles(status.out)) {
       if (!isCited(text, dirty)) gaps.push(`file non committato e non citato: \`${dirty}\` (riga «Non committato» di «Modifiche»)`)

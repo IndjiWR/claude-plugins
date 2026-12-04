@@ -359,6 +359,8 @@ test('controllo scriptato con lacune anche al giro 2: validato con le lacune ann
   const text = state.files.get(FILE) ?? ''
   expect(text).toContain('status: validated')
   expect(text).toContain('rounds: 2')
+  expect(text).toContain('## Lacune residue (controllo scriptato)')
+  expect(text).not.toContain('## Lacune segnalate dal validatore')
   expect(text).toContain('sezione mancante: «## Strade escluse»')
   expect(state.sends.length).toBe(1)
 })
@@ -473,6 +475,41 @@ test('handoff cancellato durante la validazione: nessun rilancio', async ($, on)
   expect(state.spawns.length).toBe(1)
   expect(state.toolCalls.filter(c => c.tool === 'TaskStop').length).toBe(0)
   expect(state.logs.join('\n')).toContain('handoff del teammate a1 rimosso durante la validazione: nessun rilancio')
+})
+
+test('handoff riscritto durante il giro 2: niente 3° validatore, controllo scriptato e accettazione', async ($, on) => {
+  const state = world(on, [...teammate, validator('v3')])
+  state.files.set(FILE, ready())
+  await turnEnd($, 'a1')
+  await turnEnd($, 'v1', 'LACUNE: manca la verifica\nVERDETTO: da integrare')
+  state.files.set(FILE, ready())
+  await turnEnd($, 'a1')
+  expect(validators(state).length).toBe(2)
+  // riscritto mentre v2 lavora
+  state.files.set(FILE, ready().replace('Fare x.', 'Fare y.'))
+  await turnEnd($, 'v2', 'LACUNE: nessuna\nVERDETTO: completo')
+  expect(validators(state).length).toBe(2)
+  const text = state.files.get(FILE) ?? ''
+  expect(text).toContain('status: validated')
+  expect(text).toContain('Fare y.')
+})
+
+test('riscritto durante il giro 2 con lacune dello script: accettato con le lacune residue, niente 3° validatore', async ($, on) => {
+  const state = world(on, [...teammate, validator('v3')])
+  state.files.set(FILE, ready())
+  await turnEnd($, 'a1')
+  state.files.set(FILE, ready().replace('Fare x.', 'Fare y.'))
+  await turnEnd($, 'v1', 'LACUNE: nessuna\nVERDETTO: completo')
+  expect(validators(state).length).toBe(2)
+  // di nuovo riscritto (ancora giro 1), ora con una sezione mancante
+  state.files.set(FILE, broken())
+  await turnEnd($, 'v2', 'LACUNE: nessuna\nVERDETTO: completo')
+  expect(validators(state).length).toBe(2)
+  const text = state.files.get(FILE) ?? ''
+  expect(text).toContain('status: validated')
+  expect(text).toContain('## Lacune residue (controllo scriptato)')
+  expect(text).toContain('sezione mancante: «## Strade escluse»')
+  expect(state.sends.length).toBe(0)
 })
 
 test('il validatore non riceve note di zona: sta in ownAgents', async ($, on) => {

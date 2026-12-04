@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ConfigRow, EngineInterface, Register, SessionUsage, Timer } from 'claude-code'
 
-import { archiveName, sweepPlan } from './archivio'
-import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, capByTokens, deliveredLeadNote, deliveredStoppedNote, formatK, appendGaps, handoffModel, isStale, leadFallback, leadPauseFallback, parseVerdict, pauseNote, resumedHandoff, setFront, waitingOn } from './agents'
+import { archiveName, OLD_MS, ownerOf, sweepPlan } from './archivio'
+import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, capByTokens, deliveredLeadNote, deliveredStoppedNote, formatK, appendGaps, SCRIPT_GAPS, handoffModel, isStale, leadFallback, leadPauseFallback, parseVerdict, pauseNote, resumedHandoff, setFront, waitingOn } from './agents'
 import type { AgentKind } from './agents'
 import { checkHandoff, checkLine } from './controllo'
 import type { AgentInput, ThresholdField, ThresholdNotice, ThresholdWrite, ThresholdZone } from '../types'
@@ -237,6 +237,10 @@ const checking = new Set<string>()
 const validating = new Map<string, { agentId: string; path: string; round: number; id: string }>()
 // I giri già fatti per teammate: se il teammate riscrive il file senza `rounds`, il conto non riparte da 0.
 const doneRounds = new Map<string, number>()
+// I validatori lanciati per teammate nel ciclo in corso: al più MAX_VALIDATORS, poi solo il controllo scriptato.
+// Azzerato quando l'handoff è accettato o il teammate dimenticato.
+const spawnedValidators = new Map<string, number>()
+const MAX_VALIDATORS = 2
 // Rilancio del teammate: tetto orario (come i clear), rilanci in corso e handoff già passati alla principale.
 let maxRestartsPerHour = 3
 let maxClearsPerHour = 3
@@ -447,7 +451,7 @@ const archiveCopy = async ($: EngineInterface, handoff: Handoff) => {
   return `${HANDOFF_DIR}/archive/${name}`
 }
 
-// $.fs non cancella: l'handoff si copia in archive/ e il suo file resta vuoto.
+// L'handoff si copia in archive/ e il suo file resta vuoto (lo rimuove poi l'archivio dei pending).
 const archive = async ($: EngineInterface, handoff: Handoff) => {
   const archived = await archiveCopy($, handoff)
   await $.fs.write(handoff.path, '')
@@ -477,13 +481,25 @@ const sweepOnce = async ($: EngineInterface) => {
     }),
   )
   const agents = (await orElse($.agent.list(), [] as readonly AgentInfo[])).map(agent => agent.id)
-  const plan = sweepPlan(entries, { now: await $.clock.now(), session: await $.session.id(), agents })
+  const now = await $.clock.now()
+  const session = await $.session.id()
+  const owners = [
+    ...new Set(
+      entries.filter(entry => entry.kind === 'file' && entry.size > 0 && now - entry.mtimeMs > OLD_MS && entry.status !== 'resumed').map(entry => ownerOf(entry.name)),
+    ),
+  ]
+  const transcripts = owners.length === 0 ? new Map<string, number>() : await transcriptTimes($, root, owners)
+  const plan = sweepPlan(entries, { now, session, agents, transcripts })
   if (plan.remove.length + plan.consumed.length + plan.old.length === 0) return
   let removed = 0
   for (const name of plan.remove) {
     if (await $.fs.remove(`${dir}/${name}`).then(() => true, () => false)) removed++
   }
   const existing = new Set((await orElse($.fs.list(archiveDir), [])).map(entry => entry.name))
+  // rename non crea la cartella di arrivo: la si crea scrivendoci un file vuoto.
+  if (plan.consumed.length + plan.old.length > 0 && !(await orElse($.fs.exists(archiveDir), false))) {
+    await orElse($.fs.write(`${archiveDir}/.keep`, ''), undefined)
+  }
   const move = async (names: readonly string[]) => {
     let moved = 0
     for (const name of names) {
@@ -498,6 +514,29 @@ const sweepOnce = async ($: EngineInterface) => {
   const consumed = await move(plan.consumed)
   const old = await move(plan.old)
   log($, `archivio dei pending: ${removed} vuoti rimossi, ${consumed} consumati e ${old} vecchi spostati in ${HANDOFF_DIR}/archive/`)
+}
+
+// Lo slug di una cartella in ~/.claude/projects: il percorso coi caratteri non alfanumerici sostituiti da `-`.
+const projectSlug = (path: string) => path.replace(/[^A-Za-z0-9]/g, '-')
+
+// mtime del transcript di ogni sessione in `ids`, cercato nelle cartelle dei progetti della radice e dei suoi
+// worktree (`<slug>` e `<slug>-…`), accanto al transcript di questa sessione. undefined se la cartella dei
+// progetti non è determinabile; una sessione senza transcript trovato manca dalla mappa.
+async function transcriptTimes($: EngineInterface, root: string, ids: readonly string[]): Promise<Map<string, number> | undefined> {
+  const own = (await orElse($.session.info(), undefined))?.transcriptPath ?? ''
+  if (own === '') return undefined
+  const projects = own.replace(/\\/g, '/').split('/').slice(0, -2).join('/')
+  if (projects === '') return undefined
+  const slug = projectSlug(root.replace(/\/+$/, ''))
+  const dirs = (await orElse($.fs.list(projects), [])).filter(entry => entry.kind === 'dir' && (entry.name === slug || entry.name.startsWith(`${slug}-`)))
+  const times = new Map<string, number>()
+  for (const id of ids) {
+    for (const dir of dirs) {
+      const stat = await orElse($.fs.stat(`${projects}/${dir.name}/${id}.jsonl`), undefined)
+      if (stat?.kind === 'file') times.set(id, Math.max(times.get(id) ?? 0, stat.mtimeMs))
+    }
+  }
+  return times
 }
 
 // L'handoff validato di `attach.owner`, archiviato, nel testo da allegare al prompt;
@@ -1120,6 +1159,7 @@ const isRestartedTeammate = async ($: EngineInterface, spawned: { agentId?: stri
 const forgetAgent = (agentId: string) => {
   agentTokens.delete(agentId)
   doneRounds.delete(agentId)
+  spawnedValidators.delete(agentId)
   checking.delete(agentId)
   agentPaths.delete(agentId)
   forgetWait(agentId)
@@ -1238,6 +1278,7 @@ const unclaimedValidator = async ($: EngineInterface) => {
 
 // L'handoff validato (dal validatore o, al giro 2, dal controllo scriptato) si scrive e il teammate si rilancia.
 const acceptHandoff = async ($: EngineInterface, agentId: string, path: string, text: string) => {
+  spawnedValidators.delete(agentId)
   await $.fs.write(path, text)
   const validated = await readHandoff($, path)
   if (validated !== undefined) await restartAgent($, agentId, validated)
@@ -1259,6 +1300,7 @@ const checkTeammate = async ($: EngineInterface, agentId: string) => {
     // Già validato e corpo invariato: non si rilancia il validatore.
     const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(handoff.text)?.[1] ?? ''
     if (frontField(front, 'validated_hash') === bodyHash(handoff.text)) {
+      spawnedValidators.delete(agentId)
       await $.fs.write(path, setFront(handoff.text, { status: 'validated' }))
       log($, `handoff del teammate ${short(agentId)} già validato e invariato: nessuna nuova validazione`)
       const again = await readHandoff($, path)
@@ -1271,12 +1313,15 @@ const checkTeammate = async ($: EngineInterface, agentId: string) => {
       log($, `controllo scriptato dell'handoff del teammate ${short(agentId)} non riuscito: ${errorText(error)}`)
       return { gaps: [] as string[] }
     })
+    // Tetto ai validatori del ciclo: oltre, decide solo il controllo scriptato.
+    const isCapped = (spawnedValidators.get(agentId) ?? 0) >= MAX_VALIDATORS
+    const rounds = String(round)
+    const accepted = setFront(handoff.text, { status: 'validated', rounds, validated_hash: bodyHash(handoff.text) })
     if (gaps.length > 0) {
       const list = gaps.map(gap => `- ${gap}`).join('\n')
-      const rounds = String(round)
-      if (round >= 2) {
+      if (round >= 2 || isCapped) {
         doneRounds.delete(agentId)
-        await acceptHandoff($, agentId, path, appendGaps(setFront(handoff.text, { status: 'validated', rounds, validated_hash: bodyHash(handoff.text) }), list))
+        await acceptHandoff($, agentId, path, appendGaps(accepted, list, SCRIPT_GAPS))
         log($, `handoff del teammate ${short(agentId)} validato dal controllo scriptato (giro ${round}, con lacune annotate)`)
         return
       }
@@ -1287,6 +1332,12 @@ const checkTeammate = async ($: EngineInterface, agentId: string) => {
         text: `Il controllo scriptato dell'handoff ha segnalato lacune:\n${list}\nCorreggi ${path} e rimetti status: ready, poi chiudi il turno con una riga.`,
       })
       log($, `handoff del teammate ${short(agentId)}: lacune del controllo scriptato mandate al teammate (giro ${round})`)
+      return
+    }
+    if (isCapped) {
+      doneRounds.delete(agentId)
+      await acceptHandoff($, agentId, path, accepted)
+      log($, `handoff del teammate ${short(agentId)} validato dal controllo scriptato (già ${MAX_VALIDATORS} validatori in questo ciclo)`)
       return
     }
     const spawned = await $.agent.spawn({
@@ -1303,6 +1354,7 @@ const checkTeammate = async ($: EngineInterface, agentId: string) => {
       return
     }
     ownAgents.add(validatorId)
+    spawnedValidators.set(agentId, (spawnedValidators.get(agentId) ?? 0) + 1)
     validating.set(validatorId, { agentId, path, round, id: handoff.id })
     isStarted = true
     log($, `handoff del teammate ${short(agentId)} pronto: validatore ${short(validatorId)} (giro ${round})`)

@@ -159,7 +159,9 @@ export const setFront = (text: string, fields: Record<string, string>): string =
   return `---\n${lines.join('\n')}\n---\n${body}`
 }
 
-export const appendGaps = (text: string, gaps: string) => `${text.replace(/\s+$/, '')}\n\n## Lacune segnalate dal validatore\n${gaps}\n`
+export const appendGaps = (text: string, gaps: string, heading = 'Lacune segnalate dal validatore') =>
+  `${text.replace(/\s+$/, '')}\n\n## ${heading}\n${gaps}\n`
+export const SCRIPT_GAPS = 'Lacune residue (controllo scriptato)'
 
 // Prompt di ripresa del teammate rilanciato: la regola di RESUME, poi l'handoff.
 export const agentResume = (handoff: string, archived: string) =>

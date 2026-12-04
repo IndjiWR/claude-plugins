@@ -1,7 +1,8 @@
 // Archivio dei pending: cosa togliere da .claude/handoff/pending/ del repo principale. Funzioni pure.
 
 export type PendingEntry = { name: string; kind: string; size: number; mtimeMs: number; status?: string }
-export type SweepContext = { now: number; session: string; agents: readonly string[] }
+// `transcripts`: mtime del transcript di ogni sessione proprietaria trovato; undefined se non determinabili.
+export type SweepContext = { now: number; session: string; agents: readonly string[]; transcripts?: ReadonlyMap<string, number> }
 export type SweepPlan = { remove: string[]; consumed: string[]; old: string[] }
 
 export const OLD_MS = 2 * 86_400_000
@@ -14,8 +15,18 @@ const isLive = (name: string, context: SweepContext) => {
   return session === context.session || (agent !== undefined && context.agents.includes(agent))
 }
 
-// Vuoti (già copiati in archive/ all'uso) da rimuovere; resumed e vecchi (oltre 2 giorni, sessione non viva)
-// da spostare in archive/. Mai pending.md, file non .md, file della sessione corrente o dei suoi agenti.
+// La sessione proprietaria: l'id nel nome, prima di `--`.
+export const ownerOf = (name: string) => name.slice(0, -3).split('--')[0] ?? ''
+
+// Sessione proprietaria morta: il suo transcript c'è ed è fermo da oltre 2 giorni. Senza transcript non si sa: viva.
+const isOwnerDead = (name: string, context: SweepContext) => {
+  const mtime = context.transcripts?.get(ownerOf(name))
+  return mtime !== undefined && context.now - mtime > OLD_MS
+}
+
+// Vuoti (già copiati in archive/ all'uso) da rimuovere; resumed e vecchi (oltre 2 giorni, sessione proprietaria
+// col transcript fermo da oltre 2 giorni) da spostare in archive/. Mai pending.md, file non .md, file della
+// sessione corrente o dei suoi agenti.
 export const sweepPlan = (entries: readonly PendingEntry[], context: SweepContext): SweepPlan => {
   const plan: SweepPlan = { remove: [], consumed: [], old: [] }
   for (const entry of entries) {
@@ -24,7 +35,7 @@ export const sweepPlan = (entries: readonly PendingEntry[], context: SweepContex
     const age = context.now - entry.mtimeMs
     if (entry.size === 0) plan.remove.push(entry.name)
     else if (entry.status === 'resumed' && age >= RESUMED_GRACE_MS) plan.consumed.push(entry.name)
-    else if (age > OLD_MS) plan.old.push(entry.name)
+    else if (entry.status !== 'resumed' && age > OLD_MS && isOwnerDead(entry.name, context)) plan.old.push(entry.name)
   }
   return plan
 }

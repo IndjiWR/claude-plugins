@@ -88,16 +88,16 @@ test('handoffChecks: niente falsi positivi su comandi, simboli, glob, URL, branc
   expect(pathsOf(handoff({ mods, refs }))).toEqual([
     'footmon/render/vfx/save.py',
     'tests/render/vfx/test_save.py',
-    'test_golden.py',
     'hooks/register.tsx',
     'hooks/agents.ts',
-    'README.md',
     '/abs/path/file.md',
     'docs/team/',
   ])
-  // Il nome nudo porta con sé le cartelle degli altri percorsi della stessa riga.
-  const bare = handoffChecks(handoff({ mods, refs })).paths.find(p => p.path === 'test_golden.py')
-  expect(bare?.near).toEqual(['tests/render/vfx'])
+})
+
+test('handoffChecks: i nomi nudi senza `/` non si controllano', () => {
+  const mods = '- `register.tsx`, `SKILL.md`, `Node.js`, `src/a.ts`: x\n- Non committato: nessuno'
+  expect(pathsOf(handoff({ mods, refs: '- `README.md`' }))).toEqual(['src/a.ts'])
 })
 
 test('handoffChecks: blocchi di codice ignorati', () => {
@@ -175,12 +175,26 @@ test('check_handoff: percorso mancante, branch e head diversi, file sporco non c
   expect(out).not.toContain('`src/a.ts`')
 })
 
-test('check_handoff: nome nudo trovato nella cartella di un altro percorso della riga; head lungo e corto equivalenti', async ($, on) => {
+test('check_handoff: nome nudo inesistente non segnalato; head lungo e corto equivalenti', async ($, on) => {
   const state = world(on, { head: 'abc1234' })
   state.files.set(PATH, handoff({ front: 'branch: feat/x\nhead: abc12345', mods: '- `src/a.ts`, `b.ts`: x\n- Non committato: nessuno', refs: '- nessuno' }))
   state.exists.add('/repo/.claude/worktrees/wt/src/a.ts')
-  state.exists.add('/repo/src/b.ts')
   expect(await call($)).toBe('controllo superato')
+})
+
+test('check_handoff: file sporchi non citati sono una lacuna solo con «Non committato: nessuno»', async ($, on) => {
+  const state = world(on, { status: '?? src/altrui.ts\n' })
+  state.exists.add('/repo/.claude/worktrees/wt/src/a.ts')
+  state.exists.add('/repo/docs/spec.md')
+  // l'handoff dichiara altri file non committati: i file sporchi possono essere di altri
+  state.files.set(PATH, handoff({ mods: '- `src/a.ts:12`: cambiato.\n- Non committato: `src/mio.ts` (test rossi)' }))
+  expect(await call($)).toBe('controllo superato')
+  // riga assente: niente lacuna
+  state.files.set(PATH, handoff({ mods: '- `src/a.ts:12`: cambiato.' }))
+  expect(await call($)).toBe('controllo superato')
+  // albero dichiarato pulito e non lo è: lacuna
+  state.files.set(PATH, handoff({ mods: '- `src/a.ts:12`: cambiato.\n- Non committato: **nessuno**' }))
+  expect(await call($)).toContain('file non committato e non citato: `src/altrui.ts`')
 })
 
 test('check_handoff: percorso relativo a una cartella madre di un altro percorso della riga', async ($, on) => {
