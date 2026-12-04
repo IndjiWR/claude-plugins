@@ -1,0 +1,207 @@
+import { expect, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+import { dirtyFiles, handoffChecks, isCited } from '../hooks/controllo'
+
+const TOOL = 'mcp__auto-clear-context__check_handoff'
+
+// Un handoff completo nel formato della skill; `mods` e `refs` sostituiscono le righe di «Modifiche» e «Riferimenti».
+const handoff = (opts: { front?: string; mods?: string; refs?: string; extra?: string } = {}) =>
+  [
+    '---',
+    'status: ready',
+    'agent: a1',
+    opts.front ?? 'branch: feat/x\nhead: abc1234',
+    '---',
+    '# Handoff: prova',
+    '',
+    '## Obiettivo',
+    'Fare x.',
+    '',
+    "## Vincoli dell'utente",
+    '- "niente"',
+    '',
+    '## Stato verificato',
+    '- test: `npm test` → verdi',
+    '',
+    '## Modifiche',
+    opts.mods ?? '- `src/a.ts:12`: cambiato.\n- Non committato: nessuno',
+    '',
+    '## Decisioni',
+    '- nessuna',
+    '',
+    '## Strade escluse',
+    '- nessuna',
+    '',
+    '## Ipotesi da verificare',
+    '- nessuna',
+    '',
+    '## Task',
+    '- [fatto] x',
+    '',
+    '## Metodo di coordinamento',
+    '- Build e test: `npm test`',
+    '',
+    '## Riferimenti',
+    opts.refs ?? '- `docs/spec.md`: la spec.',
+    '',
+    '## Verifica alla ripresa',
+    '- `git status --short`: pulito',
+    '',
+    '## Prossimo passo immediato',
+    'Aprire `src/a.ts`.',
+    opts.extra ?? '',
+  ].join('\n')
+
+const pathsOf = (text: string) => handoffChecks(text).paths.map(p => p.path)
+
+test('handoffChecks: handoff completo, nessuna lacuna; percorsi di Modifiche e Riferimenti senza :riga', () => {
+  const checks = handoffChecks(handoff())
+  expect(checks.gaps).toEqual([])
+  expect(checks.branch).toBe('feat/x')
+  expect(checks.head).toBe('abc1234')
+  expect(pathsOf(handoff())).toEqual(['src/a.ts', 'docs/spec.md'])
+})
+
+test('handoffChecks: sezioni mancanti, frontmatter senza branch e head, troppo lungo', () => {
+  const short = handoff({ front: 'session: s1' }).replace(/## Strade escluse\n- nessuna\n/, '')
+  const gaps = handoffChecks(short).gaps
+  expect(gaps).toContain('sezione mancante: «## Strade escluse»')
+  expect(gaps).toContain('frontmatter senza branch')
+  expect(gaps).toContain('frontmatter senza head')
+  const long = handoff({ extra: 'x'.repeat(9_000) })
+  expect(handoffChecks(long).gaps.some(gap => gap.includes('massimo 9.000'))).toBe(true)
+  // «Lavoro interrotto» non è obbligatoria
+  expect(handoffChecks(handoff()).gaps.some(gap => gap.includes('Lavoro interrotto'))).toBe(false)
+})
+
+test('handoffChecks: niente falsi positivi su comandi, simboli, glob, URL, branch e placeholder', () => {
+  const mods = [
+    "- `footmon/render/vfx/save.py`: `front_plan` con `MUDDY_SIDE`=3.0, `{\"style\":\"wave\"}`, `comet_touch(d, cx)`.",
+    '- `tests/render/vfx/test_save.py` (`WAVES=("surf",)`), `test_golden.py` (pin).',
+    '- `hooks/register.tsx:checkTeammate`, `hooks/agents.ts:140-162`, `README.md#sezione`.',
+    '- Rimossi `mudfront` e `fango.py`; riportati con `git show $(git merge-base HEAD x):<file>`.',
+    '- `out/gallery/bozze/nuova/` NON esiste ancora: va creata.',
+    '- Merge di `indji/team-mosse` e `origin/main`; `out/gallery/*` rigenerati; `agent.spawn` e `$.fs.exists`.',
+    '- Non committato: `out/gallery/x.mp4`, `tmp/`',
+  ].join('\n')
+  const refs = '- https://example.com/a.md, `https://example.com/b.md`, `/abs/path/file.md`, `~/x.md`, `<percorso>`, `docs/team/`'
+  expect(pathsOf(handoff({ mods, refs }))).toEqual([
+    'footmon/render/vfx/save.py',
+    'tests/render/vfx/test_save.py',
+    'test_golden.py',
+    'hooks/register.tsx',
+    'hooks/agents.ts',
+    'README.md',
+    '/abs/path/file.md',
+    'docs/team/',
+  ])
+  // Il nome nudo porta con sé le cartelle degli altri percorsi della stessa riga.
+  const bare = handoffChecks(handoff({ mods, refs })).paths.find(p => p.path === 'test_golden.py')
+  expect(bare?.near).toEqual(['tests/render/vfx'])
+})
+
+test('handoffChecks: blocchi di codice ignorati', () => {
+  const mods = '- `src/a.ts`: x\n```\n`src/finto.ts`\n```\n- Non committato: nessuno'
+  expect(pathsOf(handoff({ mods, refs: '- nessuno' }))).toEqual(['src/a.ts'])
+})
+
+test('dirtyFiles: git status --short, rinomine e virgolette; .claude/handoff, .claude/ e .DS_Store esclusi', () => {
+  const out = [' M src/a.ts', '?? tmp/', 'R  old.ts -> new.ts', '?? "con spazio.md"', '?? .claude/', ' M .claude/handoff/pending/s1.md', '?? .DS_Store', '?? sub/.DS_Store', ''].join('\n')
+  expect(dirtyFiles(out)).toEqual(['src/a.ts', 'tmp/', 'new.ts', 'con spazio.md'])
+})
+
+test('isCited: percorso intero, cartella madre (anche con glob), nome del file; non un fratello', () => {
+  const text = 'Non committato: `out/gallery/*.mp4`, tmp/, `tests/render/vfx/test_golden.py`, data/vfx.json\n- docs/team/parallelo.md'
+  expect(isCited(text, 'out/gallery/a.mp4')).toBe(true)
+  expect(isCited(text, 'tmp/')).toBe(true)
+  expect(isCited(text, 'tmp/sub/x.txt')).toBe(true)
+  expect(isCited(text, 'data/vfx.json')).toBe(true)
+  expect(isCited('modificato `test_golden.py`', 'tests/render/vfx/test_golden.py')).toBe(true)
+  expect(isCited(text, 'docs/team/altro.md')).toBe(false)
+  expect(isCited(text, 'data/vfx_block.json')).toBe(false)
+})
+
+// Il mondo del tool: file in `files` (percorsi assoluti), git simulato.
+const world = (on: On, opts: { branch?: string; head?: string; status?: string; git?: boolean } = {}) => {
+  const state = { files: new Map<string, string>(), exists: new Set<string>(), runs: [] as string[][] }
+  on('session.id', () => ({ value: 's1' }))
+  on('session.root', () => ({ value: '/repo/.claude/worktrees/wt' }))
+  on('session.cwd', () => ({ value: '/repo/.claude/worktrees/wt' }))
+  on('fs.read', (_, e) => {
+    const text = state.files.get(e.path)
+    return text === undefined ? { deny: `ENOENT ${e.path}` } : { value: text }
+  })
+  on('fs.exists', (_, e) => ({ value: state.exists.has(e.path.replace(/\/+$/, '')) || state.files.has(e.path) }))
+  on('process.run', (_, e) => {
+    state.runs.push([...e.argv])
+    const args = e.argv.join(' ')
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '' } })
+    if (opts.git === false) return { value: { exitCode: 128, stdout: '', stderr: 'not a git repository' } }
+    if (args.includes('--git-common-dir')) return ok('/repo/.git\n')
+    if (args.includes('--abbrev-ref')) return ok(`${opts.branch ?? 'feat/x'}\n`)
+    if (args.includes('--short HEAD')) return ok(`${opts.head ?? 'abc1234'}\n`)
+    if (args.startsWith('git status')) return ok(opts.status ?? '')
+    return { value: { exitCode: 1, stdout: '', stderr: '' } }
+  })
+  on('ui.log', () => ({ value: undefined }))
+  return state
+}
+
+const PATH = '/repo/.claude/handoff/pending/s1--a1.md'
+const call = async ($: { tool: { call: (e: never) => Promise<{ result?: unknown }> } }, path = PATH) =>
+  String((await $.tool.call({ tool: TOOL, path } as never)).result)
+
+test('check_handoff: tutto a posto, una riga «controllo superato»', async ($, on) => {
+  const state = world(on)
+  state.files.set(PATH, handoff())
+  state.exists.add('/repo/.claude/worktrees/wt/src/a.ts')
+  // docs/spec.md sta nel repo principale, non nel worktree
+  state.exists.add('/repo/docs/spec.md')
+  expect(await call($)).toBe('controllo superato')
+  // git nel cwd di chi chiama
+  expect(state.runs.every(run => run.join(' ').startsWith('git '))).toBe(true)
+})
+
+test('check_handoff: percorso mancante, branch e head diversi, file sporco non citato', async ($, on) => {
+  const state = world(on, { branch: 'main', head: 'fff0000', status: ' M src/a.ts\n?? src/nuovo.ts\n?? .claude/\n' })
+  state.files.set(PATH, handoff())
+  state.exists.add('/repo/.claude/worktrees/wt/src/a.ts')
+  const out = await call($)
+  expect(out).toContain('lacune (4)')
+  expect(out).toContain('percorso non trovato: `docs/spec.md` («Riferimenti»)')
+  expect(out).toContain('branch nel frontmatter «feat/x», in git «main»')
+  expect(out).toContain('head nel frontmatter «abc1234», in git «fff0000»')
+  expect(out).toContain('file non committato e non citato: `src/nuovo.ts`')
+  expect(out).not.toContain('`src/a.ts`')
+})
+
+test('check_handoff: nome nudo trovato nella cartella di un altro percorso della riga; head lungo e corto equivalenti', async ($, on) => {
+  const state = world(on, { head: 'abc1234' })
+  state.files.set(PATH, handoff({ front: 'branch: feat/x\nhead: abc12345', mods: '- `src/a.ts`, `b.ts`: x\n- Non committato: nessuno', refs: '- nessuno' }))
+  state.exists.add('/repo/.claude/worktrees/wt/src/a.ts')
+  state.exists.add('/repo/src/b.ts')
+  expect(await call($)).toBe('controllo superato')
+})
+
+test('check_handoff: percorso relativo a una cartella madre di un altro percorso della riga', async ($, on) => {
+  const state = world(on)
+  state.files.set(PATH, handoff({ mods: '- `footmon/render/vfx/save.py`, `clip/scenes/posa.py:41`: x\n- Non committato: nessuno', refs: '- nessuno' }))
+  state.exists.add('/repo/footmon/render/vfx/save.py')
+  state.exists.add('/repo/footmon/render/clip/scenes/posa.py')
+  expect(await call($)).toBe('controllo superato')
+  state.files.set(PATH, handoff({ mods: '- `footmon/render/vfx/save.py`, `clip/scenes/manca.py`: x\n- Non committato: nessuno', refs: '- nessuno' }))
+  expect(await call($)).toContain('percorso non trovato: `clip/scenes/manca.py`')
+})
+
+test('check_handoff: fuori da git niente controlli git; percorso relativo risolto nel cwd', async ($, on) => {
+  const state = world(on, { git: false })
+  state.files.set('/repo/.claude/worktrees/wt/h.md', handoff({ front: 'branch: nessun repo\nhead: -' }))
+  state.exists.add('/repo/.claude/worktrees/wt/src/a.ts')
+  state.exists.add('/repo/.claude/worktrees/wt/docs/spec.md')
+  expect(await call($, 'h.md')).toBe('controllo superato')
+})
+
+test('check_handoff: file assente', async ($, on) => {
+  world(on)
+  expect(await call($, '/repo/nulla.md')).toContain('handoff non leggibile')
+})

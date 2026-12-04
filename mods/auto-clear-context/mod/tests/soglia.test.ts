@@ -119,7 +119,10 @@ test('session.start registra /soglia e il tool context_usage, in vista dal primo
 
   await $.session.start(START)
   expect(registered.commands.map(command => command.name)).toEqual(['soglia'])
-  expect(registered.tools).toEqual([expect.objectContaining({ name: 'context_usage', isDeferred: false })])
+  expect(registered.tools).toEqual([
+    expect.objectContaining({ name: 'context_usage', isDeferred: false }),
+    expect.objectContaining({ name: 'check_handoff', isDeferred: false, inputSchema: expect.objectContaining({ required: ['path'] }) }),
+  ])
   expect(registered.tools[0]?.description).toContain('47% · zona morbida (40/60%)')
 })
 
