@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ConfigRow, EngineInterface, Register, SessionUsage, Timer } from 'claude-code'
 
+import { archiveName, sweepPlan } from './archivio'
 import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, capByTokens, deliveredLeadNote, deliveredStoppedNote, formatK, appendGaps, handoffModel, isStale, leadFallback, leadPauseFallback, parseVerdict, pauseNote, resumedHandoff, setFront, waitingOn } from './agents'
 import type { AgentKind } from './agents'
 import type { AgentInput, ThresholdField, ThresholdNotice, ThresholdWrite, ThresholdZone } from '../types'
@@ -438,6 +439,52 @@ const archive = async ($: EngineInterface, handoff: Handoff) => {
   return archived
 }
 
+// Archivio dei pending (a session.start e dopo ogni archiviazione al /clear): i vuoti si rimuovono, i resumed
+// e i vecchi di sessioni non vive vanno in archive/. Una riga di log coi conteggi; nessun errore esce.
+let sweeping: Promise<void> | undefined
+const sweepPending = ($: EngineInterface) => {
+  sweeping ??= sweepOnce($)
+    .catch(error => log($, `archivio dei pending non riuscito: ${errorText(error)}`))
+    .finally(() => {
+      sweeping = undefined
+    })
+  return sweeping
+}
+const sweepOnce = async ($: EngineInterface) => {
+  const { root, archive: archiveDir } = await paths($)
+  const dir = `${root}/${HANDOFF_DIR}/pending`
+  const listed = await orElse($.fs.list(dir), [])
+  const entries = await Promise.all(
+    listed.map(async entry => {
+      if (entry.kind !== 'file' || entry.size === 0 || !entry.name.endsWith('.md')) return entry
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(await readText($, `${dir}/${entry.name}`))?.[1] ?? ''
+      return { ...entry, status: frontField(front, 'status') }
+    }),
+  )
+  const agents = (await orElse($.agent.list(), [] as readonly AgentInfo[])).map(agent => agent.id)
+  const plan = sweepPlan(entries, { now: await $.clock.now(), session: await $.session.id(), agents })
+  if (plan.remove.length + plan.consumed.length + plan.old.length === 0) return
+  let removed = 0
+  for (const name of plan.remove) {
+    if (await $.fs.remove(`${dir}/${name}`).then(() => true, () => false)) removed++
+  }
+  const existing = new Set((await orElse($.fs.list(archiveDir), [])).map(entry => entry.name))
+  const move = async (names: readonly string[]) => {
+    let moved = 0
+    for (const name of names) {
+      const target = archiveName(name, existing)
+      if (await $.fs.rename(`${dir}/${name}`, `${archiveDir}/${target}`).then(() => true, () => false)) {
+        existing.add(target)
+        moved++
+      }
+    }
+    return moved
+  }
+  const consumed = await move(plan.consumed)
+  const old = await move(plan.old)
+  log($, `archivio dei pending: ${removed} vuoti rimossi, ${consumed} consumati e ${old} vecchi spostati in ${HANDOFF_DIR}/archive/`)
+}
+
 // L'handoff validato di `attach.owner`, archiviato, nel testo da allegare al prompt;
 // niente se non c'è o non è validato. Gli errori restano nel log: il prompt parte lo stesso.
 const attachedHandoff = async ($: EngineInterface, attach: AttachFor): Promise<string | undefined> => {
@@ -450,6 +497,7 @@ const attachedHandoff = async ($: EngineInterface, attach: AttachFor): Promise<s
         ? `archiviato in ${archived} per la ripresa (pausa): si allega al primo prompt scritto, se la sessione resta aperta`
         : `allegato alla sessione (${attach.source}) e archiviato in ${archived}`
     log($, `handoff ${handoff.id} della sessione ${short(attach.owner)} ${done}`)
+    void sweepPending($)
     return attached(handoff, archived)
   } catch (error) {
     log($, `handoff della sessione ${short(attach.owner)} non allegato: ${errorText(error)}`)
@@ -1759,6 +1807,7 @@ export const register: Register = (on, options) => {
     if (tool === undefined) log($, 'tool context_usage non registrato')
     else if (tool.tool !== CONTEXT_TOOL) log($, `tool registrato come ${tool.tool}: l'hook risponde solo a ${CONTEXT_TOOL}`)
     await orElse(finishPendingWrite($, configured), undefined)
+    await sweepPending($)
     return next(e)
   }).catch(($, e, next) => next(e))
 
