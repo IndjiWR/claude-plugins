@@ -291,7 +291,10 @@ test('la principale senza agent_id non riceve note dai passi degli agenti', asyn
 const FILE = '.claude/handoff/pending/s1--a1.md'
 const validator = (id: string) => ({ id, type: 'auto-clear-context:handoff-validator', description: 'v', status: 'running' })
 const teammate = [{ id: 'a1', teammateId: 'pose@t', type: 'general-purpose', description: 'x', status: 'running' }, validator('v1'), validator('v2')]
-const ready = (extra = '') => `---\nstatus: ready\nagent: a1\n${extra}---\n# Handoff\n\n## Prossimo passo immediato\nFare x.\n`
+// Un handoff completo (sezioni, branch e head): passa il controllo scriptato e arriva al validatore.
+const SECTIONS = ['Obiettivo', "Vincoli dell'utente", 'Stato verificato', 'Modifiche', 'Decisioni', 'Strade escluse', 'Ipotesi da verificare', 'Task', 'Metodo di coordinamento', 'Riferimenti', 'Verifica alla ripresa']
+const BODY = SECTIONS.map(name => `## ${name}\nnessuno\n`).join('\n')
+const ready = (extra = '') => `---\nstatus: ready\nagent: a1\nbranch: main\nhead: abc1234\n${extra}---\n# Handoff\n\n${BODY}\n## Prossimo passo immediato\nFare x.\n`
 const done = (agentId: string, answer = 'ok') =>
   ({ answer, durationMs: 1, isAborted: false, turnId: `t-${agentId}`, reason: 'answer', agentId }) as never
 const turnEnd = async ($: Engine, agentId: string, answer?: string) => {
@@ -321,8 +324,72 @@ test('teammate con handoff ready: un solo validatore, anche al secondo turn.comp
   // Modello esplicito: senza, il validatore eredita quello del lead (Opus).
   expect(state.spawns[0]?.model).toBe('sonnet')
   expect(state.spawns[0]?.prompt).toContain(FILE)
+  expect(state.spawns[0]?.prompt).toContain('Controllo scriptato superato: percorsi, branch/HEAD e git status già verificati, non ricontrollarli.')
   await turnEnd($, 'a1')
   expect(state.spawns.length).toBe(1)
+})
+
+// Controllo scriptato prima del validatore: con lacune nessun validatore, la bocciatura conta come giro.
+const broken = (extra = '') => ready(extra).replace('## Strade escluse\nnessuno\n', '')
+const validators = (state: { spawns: { subagentType?: string }[] }) =>
+  state.spawns.filter(spawn => spawn.subagentType === 'auto-clear-context:handoff-validator')
+
+test('controllo scriptato con lacune al giro 1: niente validatore, lacune al teammate, rounds 1', async ($, on) => {
+  const state = world(on, teammate)
+  state.files.set(FILE, broken())
+  await turnEnd($, 'a1')
+  expect(validators(state).length).toBe(0)
+  expect(state.sends.length).toBe(1)
+  expect(state.sends[0]?.to).toBe('a1')
+  expect(state.sends[0]?.text).toContain('sezione mancante: «## Strade escluse»')
+  expect(state.sends[0]?.text).toMatch(new RegExp(`Correggi \\S*${FILE}`))
+  expect(state.sends[0]?.text).toContain('rimetti status: ready')
+  expect(state.files.get(FILE)).toContain('status: ready')
+  expect(state.files.get(FILE)).toContain('rounds: 1')
+})
+
+test('controllo scriptato con lacune anche al giro 2: validato con le lacune annotate, nessun validatore', async ($, on) => {
+  const state = world(on, teammate)
+  state.files.set(FILE, broken())
+  await turnEnd($, 'a1')
+  // il teammate rimette ready senza correggere (e senza il contatore)
+  state.files.set(FILE, broken())
+  await turnEnd($, 'a1')
+  expect(validators(state).length).toBe(0)
+  const text = state.files.get(FILE) ?? ''
+  expect(text).toContain('status: validated')
+  expect(text).toContain('rounds: 2')
+  expect(text).toContain('sezione mancante: «## Strade escluse»')
+  expect(state.sends.length).toBe(1)
+})
+
+test('validatore boccia al giro 1, controllo scriptato con lacune al giro 2: validato, tetto a 2 bocciature', async ($, on) => {
+  const state = world(on, teammate)
+  state.files.set(FILE, ready())
+  await turnEnd($, 'a1')
+  await turnEnd($, 'v1', 'LACUNE: manca la verifica\nVERDETTO: da integrare')
+  expect(state.sends.length).toBe(1)
+  state.files.set(FILE, broken())
+  await turnEnd($, 'a1')
+  expect(validators(state).length).toBe(1)
+  const text = state.files.get(FILE) ?? ''
+  expect(text).toContain('status: validated')
+  expect(text).toContain('rounds: 2')
+  expect(state.sends.length).toBe(1)
+})
+
+test('controllo scriptato bocciato al giro 1, poi superato: il validatore al giro 2 chiude comunque', async ($, on) => {
+  const state = world(on, teammate)
+  state.files.set(FILE, broken())
+  await turnEnd($, 'a1')
+  state.files.set(FILE, ready())
+  await turnEnd($, 'a1')
+  expect(validators(state).length).toBe(1)
+  await turnEnd($, 'v1', 'LACUNE: manca il file\nVERDETTO: da integrare')
+  const text = state.files.get(FILE) ?? ''
+  expect(text).toContain('status: validated')
+  expect(text).toContain('rounds: 2')
+  expect(text).toContain('manca il file')
 })
 
 test('due turn.complete ravvicinati del teammate: un solo validatore', async ($, on) => {

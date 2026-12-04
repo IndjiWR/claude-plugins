@@ -3,6 +3,7 @@ import type { AgentInfo, ConfigRow, EngineInterface, Register, SessionUsage, Tim
 
 import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, capByTokens, deliveredLeadNote, deliveredStoppedNote, formatK, appendGaps, handoffModel, isStale, leadFallback, leadPauseFallback, parseVerdict, pauseNote, resumedHandoff, setFront, waitingOn } from './agents'
 import type { AgentKind } from './agents'
+import { checkHandoff, checkLine } from './controllo'
 import type { AgentInput, ThresholdField, ThresholdNotice, ThresholdWrite, ThresholdZone } from '../types'
 
 // Vicino alle soglie di contesto Claude salva lo stato in un handoff validato
@@ -17,7 +18,8 @@ import type { AgentInput, ThresholdField, ThresholdNotice, ThresholdWrite, Thres
 // CHECK_EVERY_MS al massimo); una nota per zona per sessione, la zona già segnalata in $.state.
 // Dopo un compact (stessa sessione, contesto di nuovo basso) le zone ripartono.
 // Tool context_usage (mcp__auto-clear-context__context_usage): percentuale e zona
-// su richiesta, in una riga.
+// su richiesta, in una riga. Tool check_handoff (mcp__auto-clear-context__check_handoff):
+// il controllo scriptato di un handoff (hooks/controllo.ts), prima del validatore.
 // Handoff: uno per sessione, .claude/handoff/pending/<session id>.md, perché più
 // sessioni possono lavorare nella stessa cartella. Il pending.md condiviso delle
 // versioni precedenti vale solo se il suo frontmatter porta l'id della sessione.
@@ -258,6 +260,19 @@ const configApplied: Partial<Pair> = {}
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 // In un .tsx `<T,>` distingue il generico da un tag JSX.
+const CHECK_TOOL_NAME = 'check_handoff'
+const CHECK_TOOL = 'mcp__auto-clear-context__check_handoff'
+const CHECK_TOOL_DESCRIPTION = [
+  "Controllo scriptato di un handoff prima del validatore: sezioni, branch/head, dimensione, percorsi citati",
+  'in Modifiche e Riferimenti, git status. Risponde "controllo superato" o l\'elenco delle lacune.',
+].join(' ')
+const CHECK_TOOL_SCHEMA = {
+  type: 'object',
+  properties: { path: { type: 'string', description: "Percorso dell'handoff (assoluto o relativo al cwd)" } },
+  required: ['path'],
+}
+const SCRIPT_PASSED = 'Controllo scriptato superato: percorsi, branch/HEAD e git status già verificati, non ricontrollarli.'
+
 const orElse = <T,>(read: Promise<T>, fallback: T) => read.catch(() => fallback)
 
 const trimSlash = (path: string) => path.replace(/[\\/]+$/, '')
@@ -1173,7 +1188,14 @@ const unclaimedValidator = async ($: EngineInterface) => {
   return found?.id
 }
 
-// Fine turno di un teammate: con l'handoff `ready` parte il validatore (uno solo per volta).
+// L'handoff validato (dal validatore o, al giro 2, dal controllo scriptato) si scrive e il teammate si rilancia.
+const acceptHandoff = async ($: EngineInterface, agentId: string, path: string, text: string) => {
+  await $.fs.write(path, text)
+  const validated = await readHandoff($, path)
+  if (validated !== undefined) await restartAgent($, agentId, validated)
+}
+
+// Fine turno di un teammate: con l'handoff `ready` prima il controllo scriptato, poi il validatore (uno solo per volta).
 const checkTeammate = async ($: EngineInterface, agentId: string) => {
   if (!agentsEnabled || ownAgents.has(agentId) || checking.has(agentId)) return
   checking.add(agentId)
@@ -1196,12 +1218,35 @@ const checkTeammate = async ($: EngineInterface, agentId: string) => {
       return
     }
     const round = Math.max(roundsOf(handoff.text), doneRounds.get(agentId) ?? 0) + 1
+    // Prima il controllo scriptato (gratis): con lacune niente validatore, la bocciatura conta come giro.
+    const { gaps } = await checkHandoff($, path, info.cwd ?? (await paths($)).root).catch(error => {
+      log($, `controllo scriptato dell'handoff del teammate ${short(agentId)} non riuscito: ${errorText(error)}`)
+      return { gaps: [] as string[] }
+    })
+    if (gaps.length > 0) {
+      const list = gaps.map(gap => `- ${gap}`).join('\n')
+      const rounds = String(round)
+      if (round >= 2) {
+        doneRounds.delete(agentId)
+        await acceptHandoff($, agentId, path, appendGaps(setFront(handoff.text, { status: 'validated', rounds, validated_hash: bodyHash(handoff.text) }), list))
+        log($, `handoff del teammate ${short(agentId)} validato dal controllo scriptato (giro ${round}, con lacune annotate)`)
+        return
+      }
+      doneRounds.set(agentId, round)
+      await $.fs.write(path, setFront(handoff.text, { rounds }))
+      await $.session.send({
+        to: { agentId },
+        text: `Il controllo scriptato dell'handoff ha segnalato lacune:\n${list}\nCorreggi ${path} e rimetti status: ready, poi chiudi il turno con una riga.`,
+      })
+      log($, `handoff del teammate ${short(agentId)}: lacune del controllo scriptato mandate al teammate (giro ${round})`)
+      return
+    }
     const spawned = await $.agent.spawn({
       subagentType: VALIDATOR,
       // Esplicito: senza, il validatore eredita il modello del lead. L'effort (low) sta nella definizione dell'agent.
       model: VALIDATOR_MODEL,
       description: `Valida l'handoff di ${short(agentId)}`,
-      prompt: path,
+      prompt: `${path}\n${SCRIPT_PASSED}`,
     })
     // L'id lo dà il motore; se manca, è il validatore in elenco che la mod non ha ancora preso.
     const validatorId = spawned.deny === undefined ? (spawned.agentId ?? (await unclaimedValidator($))) : undefined
@@ -1246,10 +1291,8 @@ const concludeValidation = async ($: EngineInterface, validatorId: string, answe
     if (verdict.isComplete || job.round >= 2) {
       doneRounds.delete(job.agentId)
       const base = setFront(handoff.text, { status: 'validated', rounds, validated_hash: bodyHash(handoff.text) })
-      await $.fs.write(job.path, verdict.isComplete || verdict.gaps === '' ? base : appendGaps(base, verdict.gaps))
       log($, `handoff del teammate ${short(job.agentId)} validato (giro ${job.round}${verdict.isComplete ? '' : ', con lacune annotate'})`)
-      const validated = await readHandoff($, job.path)
-      if (validated !== undefined) await restartAgent($, job.agentId, validated)
+      await acceptHandoff($, job.agentId, job.path, verdict.isComplete || verdict.gaps === '' ? base : appendGaps(base, verdict.gaps))
       return
     }
     await $.fs.write(job.path, setFront(handoff.text, { rounds }))
@@ -1758,6 +1801,9 @@ export const register: Register = (on, options) => {
     ])
     if (tool === undefined) log($, 'tool context_usage non registrato')
     else if (tool.tool !== CONTEXT_TOOL) log($, `tool registrato come ${tool.tool}: l'hook risponde solo a ${CONTEXT_TOOL}`)
+    const check = await orElse($.tool.register({ name: CHECK_TOOL_NAME, description: CHECK_TOOL_DESCRIPTION, inputSchema: CHECK_TOOL_SCHEMA, isDeferred: false, isReadOnly: true }), undefined)
+    if (check === undefined) log($, 'tool check_handoff non registrato')
+    else if (check.tool !== CHECK_TOOL) log($, `tool registrato come ${check.tool}: l'hook risponde solo a ${CHECK_TOOL}`)
     await orElse(finishPendingWrite($, configured), undefined)
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -1768,6 +1814,16 @@ export const register: Register = (on, options) => {
     const [usage, limits] = await Promise.all([readUsage($), effectiveLimits($, configured)])
     return { result: usageLine(usage, limits) }
   }).catch(() => ({ result: 'contesto non disponibile: la lettura della mod non è riuscita' }))
+
+  // Il tool check_handoff: il controllo scriptato nel cwd di chi chiama (l'agente o la sessione).
+  on('tool.call', { tool: CHECK_TOOL }, async ($, e) => {
+    const path = (e as { path?: unknown }).path
+    if (typeof path !== 'string' || path.trim() === '') return { result: 'manca path: il percorso dell\'handoff' }
+    const agentCwd = e.agentId === undefined ? undefined : (await orElse(findAgent($, e.agentId), undefined))?.cwd
+    const cwd = agentCwd ?? (await orElse($.session.cwd(), undefined)) ?? (await paths($)).root
+    const { gaps } = await checkHandoff($, path.trim(), cwd)
+    return { result: checkLine(gaps) }
+  }).catch(() => ({ result: 'controllo non riuscito: la lettura della mod non è riuscita' }))
 
   // Ogni tool, dopo i hook con matcher (context_usage risponde da sé e non arriva qui): le
   // note durante il turno nel context del risultato, un promemoria che il modello legge dopo
