@@ -67,6 +67,20 @@ test('sweepPlan: un resumed recentissimo resta (l agente lo sta leggendo)', () =
   expect(plan.consumed).toEqual([])
 })
 
+test('sweepPlan: nomi degli agenti con nome e hash (<sessione>--a<nome>-<hash>.md)', () => {
+  const live = 'aanimatore-close-combat-356bc7fb112cc1c3'
+  const plan = sweepPlan(
+    [
+      file('s9--aanimatore-x-0123456789abcdef.md', 0, 1000),
+      file('s9--ab12cd34ef5678901.md', 0, 1000),
+      file(`s9--${live}.md`, 0, 1000),
+      file('s9--aaltro-y-fedcba9876543210.md', 10, 2 * 3_600_000, 'resumed'),
+    ],
+    { ...ctx, agents: [live] },
+  )
+  expect(plan).toEqual({ remove: ['s9--aanimatore-x-0123456789abcdef.md', 's9--ab12cd34ef5678901.md'], consumed: ['s9--aaltro-y-fedcba9876543210.md'], old: [] })
+})
+
 test('archiveName: suffisso se il nome c è già', () => {
   expect(archiveName('a.md', new Set())).toBe('a.md')
   expect(archiveName('a.md', new Set(['a.md']))).toBe('a-1.md')

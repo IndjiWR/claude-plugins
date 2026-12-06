@@ -40,6 +40,8 @@ const world = (
     // Ora di modifica di ogni file (fs.list): cresce a ogni scrittura.
     mtimes: new Map<string, number>(),
     writes: 0,
+    // fs.remove rifiutato (la mod ripiega sullo svuotamento).
+    removeDenied: false,
     // Il motore di prova non dà id né teammateId dello spawn: il rilancio ($.agent.spawn con name) compare
     // in agent.list, come teammate se isSpawnTeammate, altrimenti senza teammateId.
     isSpawnTeammate: true,
@@ -86,6 +88,11 @@ const world = (
   on('fs.write', (_, e) => {
     state.files.set(fileKey(e.path), e.text)
     state.mtimes.set(fileKey(e.path), ++state.writes)
+    return { value: undefined }
+  })
+  on('fs.remove', (_, e) => {
+    if (state.removeDenied) return { deny: `EPERM ${e.path}` }
+    state.files.delete(fileKey(e.path))
     return { value: undefined }
   })
   on('fs.list', (_, e) => {
@@ -600,7 +607,7 @@ const validate = async ($: Engine, state: ReturnType<typeof world>, text = ready
   await turnEnd($, validatorId, 'LACUNE: nessuna\nVERDETTO: completo')
 }
 
-test('handoff validato, teammate idle: TaskStop, poi rilancio con l input originale e l handoff; pending vuoto, copia in archive', async ($, on) => {
+test('handoff validato, teammate idle: TaskStop, poi rilancio con l input originale e l handoff; pending rimosso, copia in archive', async ($, on) => {
   const state = world(on, idleMate())
   await launched($, state)
   await validate($, state)
@@ -610,7 +617,7 @@ test('handoff validato, teammate idle: TaskStop, poi rilancio con l input origin
   expect(others.length).toBe(0)
   expect(call).toMatchObject({ name: 'pose', subagentType: 'general-purpose', description: 'posa' })
   expect(call?.prompt).toContain('Fare x.')
-  expect(state.files.get(FILE)).toBe('')
+  expect(state.files.get(FILE)).toBeUndefined()
   const [copy, ...rest] = archived(state)
   expect(rest.length).toBe(0)
   expect(state.files.get(copy ?? '')).toContain('status: validated')
@@ -625,15 +632,25 @@ test('handoff di pausa validato, teammate idle: TaskStop e copia in archive, nes
   expect(toolsCalled(state)).toEqual(['TaskStop'])
   expect(state.toolCalls[0]).toMatchObject({ task_id: 'a1' })
   expect(restarted(state).length).toBe(0)
-  expect(state.files.get(FILE)).toBe('')
+  expect(state.files.get(FILE)).toBeUndefined()
   const [copy, ...rest] = archived(state)
   expect(rest.length).toBe(0)
   expect(state.files.get(copy ?? '')).toContain('mode: pausa')
   await pause()
   expect(state.prompts.length).toBe(0)
-  // Un altro fine turno non rilancia: il file è vuoto.
+  // Un altro fine turno non rilancia: il file non c'è più.
   await turnEnd($, 'a1')
   expect(restarted(state).length).toBe(0)
+})
+
+test('rimozione del pending rifiutata: il file si svuota e resta una riga di log', async ($, on) => {
+  const state = world(on, idleMate())
+  state.removeDenied = true
+  await launched($, state)
+  await validate($, state)
+  expect(restarted(state).length).toBe(1)
+  expect(state.files.get(FILE)).toBe('')
+  expect(state.logs.some(line => line.includes('non rimosso (') && line.includes('svuotato'))).toBe(true)
 })
 
 test('senza input registrato: spawn con name, tipo e description della lista', async ($, on) => {
@@ -644,7 +661,7 @@ test('senza input registrato: spawn con name, tipo e description della lista', a
   expect(others.length).toBe(0)
   expect(call).toMatchObject({ name: 'pose', subagentType: 'general-purpose', description: 'x' })
   expect(call?.prompt).toContain('Fare x.')
-  expect(state.files.get(FILE)).toBe('')
+  expect(state.files.get(FILE)).toBeUndefined()
 })
 
 test('il teammate rilanciato torna sotto il monitor, il validatore no; le mappe del vecchio id sono ripulite', async ($, on) => {
@@ -704,7 +721,7 @@ test('teammate tornato running: nessun rilancio ora, al suo prossimo turn.comple
   await turnEnd($, 'a1')
   expect(toolsCalled(state)).toEqual(['TaskStop'])
   expect(restarted(state).length).toBe(1)
-  expect(state.files.get(FILE)).toBe('')
+  expect(state.files.get(FILE)).toBeUndefined()
 })
 
 test('teammate ancora running in lista al suo turn.complete: è fermo, il rilancio parte', async ($, on) => {
@@ -719,7 +736,7 @@ test('teammate ancora running in lista al suo turn.complete: è fermo, il rilanc
   await turnEnd($, 'a1')
   expect(toolsCalled(state)).toEqual(['TaskStop'])
   expect(restarted(state).length).toBe(1)
-  expect(state.files.get(FILE)).toBe('')
+  expect(state.files.get(FILE)).toBeUndefined()
 })
 
 test('handoff già validated al turn.complete del teammate ancora running in lista: rilancio subito', async ($, on) => {
@@ -743,7 +760,7 @@ test('handoff scritto col percorso di una principale precedente (prima del /clea
   await turnEnd($, 'v1', 'LACUNE: nessuna\nVERDETTO: completo')
   expect(toolsCalled(state)).toEqual(['TaskStop'])
   expect(restarted(state).length).toBe(1)
-  expect(state.files.get(old)).toBe('')
+  expect(state.files.get(old)).toBeUndefined()
 })
 
 test('rilanciato fuori dal team (nessun teammateId): log, toast e un solo prompt alla principale', async ($, on) => {

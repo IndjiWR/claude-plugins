@@ -451,10 +451,22 @@ const archiveCopy = async ($: EngineInterface, handoff: Handoff) => {
   return `${HANDOFF_DIR}/archive/${name}`
 }
 
-// L'handoff si copia in archive/ e il suo file resta vuoto (lo rimuove poi l'archivio dei pending).
+// Il file in pending/ di un handoff già copiato in archive/ si rimuove; se la rimozione non riesce si svuota
+// (lo toglie poi l'archivio dei pending) e resta una riga di log.
+const dropPending = async ($: EngineInterface, path: string) => {
+  const refused = await $.fs.remove(path).then(
+    () => undefined,
+    (error: unknown) => errorText(error),
+  )
+  if (refused === undefined) return
+  await $.fs.write(path, '')
+  log($, `${path} non rimosso (${refused}): svuotato, lo toglie l'archivio dei pending`)
+}
+
+// L'handoff si copia in archive/ e il suo file in pending/ si rimuove.
 const archive = async ($: EngineInterface, handoff: Handoff) => {
   const archived = await archiveCopy($, handoff)
-  await $.fs.write(handoff.path, '')
+  await dropPending($, handoff.path)
   return archived
 }
 
@@ -1234,14 +1246,14 @@ const restartAgent = async ($: EngineInterface, agentId: string, handoff: Handof
     if (newId !== undefined && input !== undefined) {
       await orElse($.state.set({ ...AGENT_INPUTS, id: newId }, input), undefined)
     }
-    await $.fs.write(handoff.path, '')
+    await dropPending($, handoff.path)
     log($, `teammate ${short(agentId)} fermato e rilanciato${newId === undefined ? '' : ` come ${short(newId)}`} con l'handoff ${handoff.id} (copia in ${archived})`)
   } finally {
     restarting.delete(agentId)
   }
 }
 
-// Handoff di pausa di un teammate: copia in archive/, TaskStop e file svuotato, ma nessun rilancio.
+// Handoff di pausa di un teammate: copia in archive/, TaskStop e file rimosso, ma nessun rilancio.
 // Se TaskStop non riesce il file resta in pending/ e la principale riceve, una volta, la richiesta di fermarlo.
 const pauseAgent = async ($: EngineInterface, agentId: string, name: string, handoff: Handoff) => {
   let refused: string | undefined
@@ -1262,7 +1274,7 @@ const pauseAgent = async ($: EngineInterface, agentId: string, name: string, han
     return
   }
   const archived = await archiveCopy($, handoff)
-  await $.fs.write(handoff.path, '')
+  await dropPending($, handoff.path)
   forgetAgent(agentId)
   log($, `handoff ${handoff.id} del teammate ${short(agentId)} validato (pausa): fermato senza rilancio, si riprende da ${archived}`)
 }

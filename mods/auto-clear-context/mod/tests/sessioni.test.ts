@@ -66,6 +66,10 @@ const world = (on: On) => {
     state.files.set(key(e.path), e.text)
     return { value: undefined }
   })
+  on('fs.remove', (_, e) => {
+    state.files.delete(key(e.path))
+    return { value: undefined }
+  })
   on('fs.stat', (_, e) => ({ deny: `ENOENT ${e.path}` }))
   on('prompt.submit', (_, e) => {
     state.prompts.push(e)
@@ -138,7 +142,7 @@ test("una sessione che chiude il turno non prende l'handoff validato di un'altra
   expect(attached).toContain('Riprendere Wave 2b.')
   await settle($, () => resumes(state).length > 0)
   expect(resumes(state).length).toBe(1)
-  expect(state.files.get(pendingOf('A'))).toBe('')
+  expect(state.files.get(pendingOf('A'))).toBeUndefined()
   expect(archived(state).map(([, text]) => text)).toEqual([handoff('Wave 2b', 'A')])
   expect(state.commands).toEqual(['clear'])
 })
@@ -153,13 +157,13 @@ test('due handoff validati nella stessa cartella: ognuno riparte solo nella sua 
   expect(inB).toContain('Riprendere dashboard.')
   expect(inB).not.toContain('portfolio')
   expect(state.files.get(pendingOf('A'))).toBe(handoff('portfolio', 'A'))
-  expect(state.files.get(pendingOf('B'))).toBe('')
+  expect(state.files.get(pendingOf('B'))).toBeUndefined()
 
   expect(await endTurn($, state, 'A')).toBe(true)
   const inA = await clear($, state, 'A', 'A2')
   expect(inA).toContain('Riprendere portfolio.')
   expect(inA).not.toContain('dashboard')
-  expect(state.files.get(pendingOf('A'))).toBe('')
+  expect(state.files.get(pendingOf('A'))).toBeUndefined()
   expect(state.commands).toEqual(['clear', 'clear'])
   expect(resumes(state).length).toBe(2)
 })
@@ -190,7 +194,7 @@ test('un pending.md del formato vecchio con session vale solo per quella session
 
   expect(await endTurn($, state, 'A')).toBe(true)
   expect(await clear($, state, 'A', 'A2')).toContain('Riprendere vecchio di A.')
-  expect(state.files.get(LEGACY)).toBe('')
+  expect(state.files.get(LEGACY)).toBeUndefined()
   expect(archived(state).length).toBe(1)
 })
 
@@ -213,7 +217,7 @@ test("dopo un compact si allega solo l'handoff della sessione compattata", async
 
   state.session = 'A'
   expect(await compact($)).toContain('Riprendere portfolio.')
-  expect(state.files.get(pendingOf('A'))).toBe('')
+  expect(state.files.get(pendingOf('A'))).toBeUndefined()
   expect(state.logs.some(line => line.includes('allegato alla sessione (compact) e archiviato'))).toBe(true)
   // Allegato una volta sola.
   expect(((await $.prompt.submit(typed('ancora'))).context ?? []).join('\n')).not.toContain('portfolio')
@@ -224,7 +228,7 @@ test("un /clear dell'utente (non chiesto dalla mod) allega l'handoff validato al
   state.files.set(pendingOf('A'), handoff('a mano', 'A'))
 
   expect(await clear($, state, 'A', 'A2')).toContain('Riprendere a mano.')
-  expect(state.files.get(pendingOf('A'))).toBe('')
+  expect(state.files.get(pendingOf('A'))).toBeUndefined()
   expect(archived(state).length).toBe(1)
   expect(state.logs.some(line => line.includes('allegato alla sessione (clear) e archiviato'))).toBe(true)
   expect(resumes(state).length).toBe(0)
@@ -289,7 +293,7 @@ test("un /clear a mano nella sessione che ha scritto l'handoff lo allega, senza 
   state.files.set(pendingOf('A'), handoff('portfolio', 'A'))
 
   expect(await clear($, state, 'A', 'A2')).toContain('Riprendere portfolio.')
-  expect(state.files.get(pendingOf('A'))).toBe('')
+  expect(state.files.get(pendingOf('A'))).toBeUndefined()
   await settle($, () => false)
   expect(resumes(state).length).toBe(0)
   expect(state.commands.length).toBe(0)
@@ -304,6 +308,6 @@ test('il file della sessione senza session nel frontmatter vale, e il pending.md
   const attached = await clear($, state, 'A', 'A2')
   expect(attached).toContain('Riprendere portfolio.')
   expect(attached).not.toContain('vecchio')
-  expect(state.files.get(pendingOf('A'))).toBe('')
+  expect(state.files.get(pendingOf('A'))).toBeUndefined()
   expect(state.files.get(LEGACY)).toBe(handoff('vecchio'))
 })
