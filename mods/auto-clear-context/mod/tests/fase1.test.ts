@@ -46,6 +46,10 @@ const world = (on: On) => {
     state.files.set(key(e.path), e.text)
     return { value: undefined }
   })
+  on('fs.remove', (_, e) => {
+    state.files.delete(key(e.path))
+    return { value: undefined }
+  })
   on('fs.stat', (_, e) =>
     key(e.path).endsWith('/.git')
       ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
@@ -102,7 +106,7 @@ test('handoff validato: un solo /clear, ripresa automatica, handoff allegato e a
   await settle($, () => resumes().length > 0)
   expect(resumes().length).toBe(1)
   expect((resumes()[0]?.context ?? []).join('\n').includes('Rileggere src/app.ts')).toBe(true)
-  expect(state.files.get(PENDING)).toBe('')
+  expect(state.files.get(PENDING)).toBeUndefined()
   expect([...state.files.keys()].some(path => path.includes('/.claude/handoff/archive/'))).toBe(true)
   expect((state.files.get(EXCLUDE) ?? '').includes('.claude/handoff/')).toBe(true)
 
@@ -131,7 +135,7 @@ test('handoff di pausa validato: /clear e archivio, nessun prompt di ripresa; al
   await settle($, () => resumes().length > 0)
   expect(resumes().length).toBe(0)
   // Archiviato subito, senza aspettare un prompt: resta anche se il PC si spegne.
-  expect(state.files.get(PENDING)).toBe('')
+  expect(state.files.get(PENDING)).toBeUndefined()
   expect(archived()).toBe(true)
 
   // La sessione resta aperta: il primo prompt dell'utente riceve l'handoff.
@@ -150,7 +154,7 @@ test('handoff di pausa: un secondo /clear prima del primo prompt non perde l all
   await settle($, () => state.commands.length > 0)
   await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
   state.session = 's2'
-  await settle($, () => state.files.get(PENDING) === '')
+  await settle($, () => state.files.get(PENDING) === undefined)
   // /clear a mano nella sessione pulita, prima di scrivere.
   await $.session.end({ reason: 'clear', sessionId: 's2', resume: { id: 's2' } })
   state.session = 's3'
