@@ -1,0 +1,51 @@
+{
+  "hooks": {
+    "report_keywords": [
+      "ESITO",
+      "OUTCOME"
+    ],
+    "attese-con-scadenza": {
+      "check_bsd_alternation": "auto"
+    },
+    "budget-immagini": {
+      "state_dir": null,
+      "extensions": [
+        ".png",
+        ".jpg",
+        ".jpeg"
+      ],
+      "reminder_at": 12,
+      "stop_at": 15
+    },
+    "chiusura-agente": {
+      "roles": null,
+      "exclude": [],
+      "reason": null
+    },
+    "esito-breve": {
+      "max_lines": 15,
+      "roles": null,
+      "exclude": [],
+      "reason": null
+    },
+    "modello-agenti": {
+      "exempt_type_prefixes": [
+        "auto-clear-context:"
+      ],
+      "exempt_prompt_prefixes": [
+        "Sei un teammate rilanciato dalla mod auto-clear-context"
+      ],
+      "allowed_models": {},
+      "opus_rules": {
+        "analista": "Opus-motivo",
+        "analyst": "Opus-motivo",
+        "revisore": "Opus-motivo",
+        "reviewer": "Opus-motivo"
+      }
+    },
+    "test-allentato": {
+      "flag_trailer": "Loosened-test",
+      "approval_trailer": "Reviewer-approved"
+    }
+  }
+}
