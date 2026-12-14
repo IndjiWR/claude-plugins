@@ -204,3 +204,11 @@ test('liveWork: pid atteso vivo, figli di lavoro sotto la shell del comando; i c
   expect(liveWork([shell(20, until), '21 20 sleep 3', '22 20 /bin/zsh -c x', '23 22 sed -n /a/p /tmp/out'].join('\n'), [until], [])).toBeUndefined()
   expect(liveWork('', [command], [76360])).toBeUndefined()
 })
+
+test('liveWork: comandi corti o prefissi di altri non prendono processi estranei', () => {
+  const shell = (pid: number, text: string) => `${pid} 1 /bin/zsh -c source /s.sh && eval '${text}' < /dev/null`
+  const other = [shell(30, 'git status && make build-all'), '31 30 make build-all', shell(40, 'cd /p && tools/run.sh lungo'), '41 40 /bin/bash tools/run.sh lungo'].join('\n')
+  expect(liveWork(other, ['git status', 'ls'], [])).toBeUndefined()
+  expect(liveWork(other, ['cd /p && tools/run.sh'], [])).toBeUndefined()
+  expect(liveWork(other, ['cd /p && tools/run.sh lungo'], [])).toContain('41')
+})

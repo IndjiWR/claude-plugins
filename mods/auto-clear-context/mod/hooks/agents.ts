@@ -251,8 +251,11 @@ export const liveWork = (ps: string, commands: readonly string[], pids: readonly
   const children = new Map<number, typeof rows>()
   for (const row of rows) children.set(row.ppid, [...(children.get(row.ppid) ?? []), row])
   for (const command of commands) {
-    const key = command.replace(/'/g, "'\\''").slice(0, 200)
-    if (key.trim() === '') continue
+    // Ancorata al wrapper del motore e, per i comandi corti, intera fino all'apice di chiusura: `ls` non
+    // combacia con `ls -la` né con altre righe; sotto i 15 caratteri nessuna ricerca.
+    const escaped = command.replace(/'/g, "'\\''")
+    if (escaped.trim().length < 15) continue
+    const key = escaped.length > 200 ? `eval '${escaped.slice(0, 200)}` : `eval '${escaped}'`
     const stack = rows.filter(row => row.command.includes(key))
     const seen = new Set<number>()
     while (stack.length > 0) {

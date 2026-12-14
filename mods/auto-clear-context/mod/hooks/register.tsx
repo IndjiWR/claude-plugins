@@ -1558,6 +1558,8 @@ const stopDelivered = async ($: EngineInterface, busy: readonly AgentInfo[], now
     if (isDue && !leadAsked.has(agent.id) && !stopping.has(agent.id)) {
       // Lavoro ancora vivo dietro l'attesa: niente avviso né stop, si ricontrolla tra `grace`.
       const live = await liveWorkOf($, agent.id, since ?? now - grace)
+      // Durante l'attesa di ps l'agente può essere ripartito: allora non è più consegnato.
+      if (!isDelivered(agent) || deliveredSince.get(agent.id) !== since) continue
       if (live !== undefined) {
         deliveredSince.set(agent.id, now)
         if (liveLogged.get(agent.id) !== live) {
@@ -1643,6 +1645,8 @@ const watchDelivered = async ($: EngineInterface) => {
   for (const id of [...deliveredSince.keys()]) if (!listed.has(id)) forgetDelivered(id)
   for (const id of [...backgroundCommands.keys()]) if (!listed.has(id)) backgroundCommands.delete(id)
   for (const id of [...leadAsked]) if (!listed.has(id)) leadAsked.delete(id)
+  for (const set of [resumedAgents, handbackAgents, handedBack]) for (const id of [...set]) if (!listed.has(id)) set.delete(id)
+  for (const id of [...turnCommands.keys()]) if (!listed.has(id)) turnCommands.delete(id)
   const busy = list.filter(
     agent => BUSY.includes(agent.status) && !ownAgents.has(agent.id) && !stoppedAgents.has(agent.id) && agent.type !== VALIDATOR,
   )

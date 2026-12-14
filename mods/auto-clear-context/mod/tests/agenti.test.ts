@@ -68,7 +68,7 @@ const world = (
     prompts: [] as string[],
     // L'uscita di `ps` (pid ppid comando per riga) e le ore di modifica dei file per fs.stat: i segnali di
     // lavoro ancora vivo di un agente consegnato.
-    ps: '',
+    ps: '' as string | undefined,
     stats: new Map<string, number>(),
   }
   on('session.id', () => ({ value: state.session }))
@@ -143,6 +143,7 @@ const world = (
     return mtimeMs === undefined ? { deny: `ENOENT ${e.path}` } : ({ value: { kind: 'file', size: 1, mtimeMs, isLink: false } } as never)
   })
   on('process.run', (_, e) => {
+    if (e.argv[0] === 'ps' && state.ps === undefined) throw new Error('ps esploso')
     if (e.argv[0] === 'ps') return { value: { exitCode: 0, stdout: state.ps, stderr: '' } } as never
     return { deny: 'non previsto' } as never
   })
@@ -1718,6 +1719,17 @@ test('caso 19/11 sera con ps: il ciclo di attesa e i suoi sleep e sed non contan
   state.stats.set('/tmp/out', START - 60 * 60_000)
   await $.tool.call(backgroundBash('a1'))
   await turnEnd($, 'a1', 'Report: suite verde, c87233b8')
+  await settled()
+  await state.clock.advance(5 * 60_000)
+  await settled()
+  expect(taskStops(state).map(call => call.task_id)).toEqual(['a1'])
+})
+
+test('ps che fallisce e file illeggibili: si ferma come prima', async ($, on) => {
+  const state = world(on, integratore('Integra brutal-swing'))
+  state.ps = undefined
+  await $.tool.call(monitor('a1', WAIT_PID))
+  await turnEnd($, 'a1')
   await settled()
   await state.clock.advance(5 * 60_000)
   await settled()
