@@ -66,6 +66,10 @@ const world = (
     // Letture di ogni file: tryClear rilegge l'handoff della principale a ogni controllo.
     reads: new Map<string, number>(),
     prompts: [] as string[],
+    // L'uscita di `ps` (pid ppid comando per riga) e le ore di modifica dei file per fs.stat: i segnali di
+    // lavoro ancora vivo di un agente consegnato.
+    ps: '',
+    stats: new Map<string, number>(),
   }
   on('session.id', () => ({ value: state.session }))
   on('session.root', () => ({ value: 'C:/progetto' }))
@@ -134,7 +138,14 @@ const world = (
     state.sends.push({ to: e.to, text: e.text })
     return { isDelivered: true } as never
   })
-  on('fs.stat', (_, e) => ({ deny: `ENOENT ${e.path}` }))
+  on('fs.stat', (_, e) => {
+    const mtimeMs = state.stats.get(e.path)
+    return mtimeMs === undefined ? { deny: `ENOENT ${e.path}` } : ({ value: { kind: 'file', size: 1, mtimeMs, isLink: false } } as never)
+  })
+  on('process.run', (_, e) => {
+    if (e.argv[0] === 'ps') return { value: { exitCode: 0, stdout: state.ps, stderr: '' } } as never
+    return { deny: 'non previsto' } as never
+  })
   on('ui.log', (_, e) => {
     state.logs.push((e as unknown as { text: string }).text)
     return { value: undefined }
@@ -1592,6 +1603,125 @@ test('TaskStop rifiutato senza handoff: una sola richiesta alla principale con n
   await state.clock.advance(30 * 60_000)
   await settled()
   expect(state.prompts.length).toBe(1)
+})
+
+// 0.18.0: un agente ripreso dopo la consegna, o che aspetta un lavoro ancora vivo, non si ferma.
+// Caso pokefootleague del 13/12: «Integratore hook-verdetti + lega-livello2» consegna con SubagentHandback, il
+// coordinatore lo riprende con un messaggio, lancia integra.sh e aspetta con un Monitor su /tmp/integ3.log.
+// Caso del 14/12: «Integra brutal-swing» aspetta con `while kill -0 76360` un integra.sh ancora vivo.
+const START = 1_000_000
+const handback = (agentId: string) => ({ tool: 'SubagentHandback', message: 'rosso al passo prepara', agentId }) as never
+const monitor = (agentId: string, command: string) => ({ tool: 'Monitor', command, description: 'attesa', timeout_ms: 600_000, agentId }) as never
+const foreground = (agentId: string, command: string) => ({ tool: 'Bash', command, agentId }) as never
+// La riga di `ps` del wrapper con cui il motore lancia un comando Bash.
+const wrapper = (pid: number, command: string) =>
+  `${pid} 1 /bin/zsh -c source /u/.claude/shell-snapshots/s.sh 2>/dev/null || true && eval '${command.replace(/'/g, "'\\''")}' < /dev/null && pwd -P >| /tmp/c-cwd`
+const INTEG = "cd /p && UNISCI_BASE=/p/.worktrees tools/integra.sh hook-verdetti > /tmp/integ3.log 2>&1"
+const WAIT_LOG = "n=0; until grep -qE '^(ESITO: (verde|rosso)|FATTO)' /tmp/integ3.log 2>/dev/null; do n=$((n+1)); [ $n -ge 800 ] && { echo SCADUTO; exit 1; }; sleep 3; done; tail -12 /tmp/integ3.log"
+const WAIT_PID = "n=0; while kill -0 76360 2>/dev/null; do n=$((n+1)); [ $n -ge 190 ] && { echo SCADUTA; exit 1; }; sleep 3; done; echo FINITO; tail -30 /tmp/integra-bs-3.log"
+const integratore = (description = 'Integratore hook-verdetti + lega-livello2') => [
+  { id: 'a1', type: 'integratore', description, status: 'waiting', taskStatus: 'completed', kind: 'local_agent' },
+]
+
+test('caso 13/12: consegnato con SubagentHandback, ripreso e in attesa di integra.sh: nessun TaskStop', async ($, on) => {
+  const state = world(on, integratore())
+  await $.tool.call(handback('a1'))
+  // Il messaggio del coordinatore lo riprende nello stesso giro: nessun turn.start, solo tool nuovi.
+  await $.tool.call({ tool: 'Bash', command: INTEG, run_in_background: true, agentId: 'a1' } as never)
+  await $.tool.call(monitor('a1', WAIT_LOG))
+  await turnEnd($, 'a1', 'Il giro è in corso. Aspetto la notifica del Monitor.')
+  await settled()
+  await state.clock.advance(30 * 60_000)
+  await settled()
+  expect(taskStops(state)).toEqual([])
+  expect(state.toasts.some(text => text.includes('lo fermo'))).toBe(false)
+})
+
+test('caso 13/12: ripreso dopo la consegna, consegna di nuovo: fermato a 5 minuti', async ($, on) => {
+  const state = world(on, integratore())
+  await $.tool.call(handback('a1'))
+  await $.tool.call(monitor('a1', WAIT_LOG))
+  await turnEnd($, 'a1', 'Aspetto.')
+  await settled()
+  // La notifica del Monitor lo riprende: consegna di nuovo e chiude il turno.
+  await $.turn.start({ text: 'notifica', turnId: 't2', agentId: 'a1' } as never)
+  await $.tool.call(handback('a1'))
+  await turnEnd($, 'a1', 'Report: verde')
+  await settled()
+  await state.clock.advance(5 * 60_000)
+  await settled()
+  expect(taskStops(state).map(call => call.task_id)).toEqual(['a1'])
+})
+
+test('consegnato, ripreso con un nuovo turno e di nuovo a fine turno senza SubagentHandback: non consegnato', async ($, on) => {
+  const state = world(on, integratore())
+  await $.tool.call(handback('a1'))
+  await turnEnd($, 'a1')
+  await $.turn.start({ text: 'riprendi', turnId: 't2', agentId: 'a1' } as never)
+  await $.tool.call(monitor('a1', WAIT_LOG))
+  await turnEnd($, 'a1', 'Aspetto.')
+  await settled()
+  await state.clock.advance(30 * 60_000)
+  await settled()
+  expect(taskStops(state)).toEqual([])
+})
+
+test('caso 14/12: attesa con kill -0 su un pid vivo: nessun TaskStop finché il processo vive', async ($, on) => {
+  const state = world(on, integratore('Integra brutal-swing'))
+  state.ps = ['76360 1 /bin/bash tools/integra.sh brutal-swing', '76651 76360 python3 -m pytest -q'].join('\n')
+  await $.tool.call(foreground('a1', 'tools/integra.sh brutal-swing > /tmp/integra-bs-3.log 2>&1'))
+  await $.tool.call(monitor('a1', WAIT_PID))
+  await turnEnd($, 'a1', 'Integra.sh sta girando (suite). Il Monitor mi riattiva alla fine.')
+  await settled()
+  await state.clock.advance(30 * 60_000)
+  await settled()
+  expect(taskStops(state)).toEqual([])
+  expect(state.logs.some(line => line.includes('76360'))).toBe(true)
+  // Il processo finisce: lo stop torna alla scadenza normale.
+  state.ps = ''
+  await state.clock.advance(10 * 60_000)
+  await settled()
+  expect(taskStops(state).map(call => call.task_id)).toEqual(['a1'])
+})
+
+test('comando in background con figli di lavoro vivi: nessun TaskStop', async ($, on) => {
+  const state = world(on, integratore())
+  const command = 'tools/integra.sh hook-verdetti > /dev/null 2>&1'
+  state.ps = [wrapper(500, command), '501 500 /bin/bash tools/integra.sh hook-verdetti', '502 501 python3 -m pytest -q'].join('\n')
+  await $.tool.call({ tool: 'Bash', command, run_in_background: true, agentId: 'a1' } as never)
+  await turnEnd($, 'a1')
+  await settled()
+  await state.clock.advance(30 * 60_000)
+  await settled()
+  expect(taskStops(state)).toEqual([])
+})
+
+test('attesa su un file che cresce: nessun TaskStop', async ($, on) => {
+  const state = world(on, integratore())
+  await $.tool.call(monitor('a1', WAIT_LOG))
+  await turnEnd($, 'a1')
+  await settled()
+  await state.clock.advance(4 * 60_000)
+  state.stats.set('/tmp/integ3.log', START + 4 * 60_000)
+  await state.clock.advance(60_000)
+  await settled()
+  expect(taskStops(state)).toEqual([])
+  // Il file smette di crescere: fermato alla scadenza successiva.
+  await state.clock.advance(5 * 60_000)
+  await settled()
+  expect(taskStops(state).map(call => call.task_id)).toEqual(['a1'])
+})
+
+test('caso 19/11 sera con ps: il ciclo di attesa e i suoi sleep e sed non contano come lavoro, fermato', async ($, on) => {
+  const state = world(on, ritocco())
+  state.ps = [wrapper(700, UNTIL), '701 700 sleep 3', "702 700 /bin/zsh -c source /u/s.sh", "703 702 sed -n /passed\\|failed/p /tmp/out"].join('\n')
+  state.stats.set('/tmp/out', START - 60 * 60_000)
+  await $.tool.call(backgroundBash('a1'))
+  await turnEnd($, 'a1', 'Report: suite verde, c87233b8')
+  await settled()
+  await state.clock.advance(5 * 60_000)
+  await settled()
+  expect(taskStops(state).map(call => call.task_id)).toEqual(['a1'])
 })
 
 test('fine turno della principale senza handoff non azzera il conto del consegnato', async ($, on) => {

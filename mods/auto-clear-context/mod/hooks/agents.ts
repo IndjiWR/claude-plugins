@@ -198,6 +198,74 @@ export const deliveredLeadNote = (name: string, agentId: string, reason: string,
 export const deliveredStoppedNote = (name: string, agentId: string, minutes: number, command?: string) =>
   `La mod auto-clear-context ha fermato con TaskStop l'agente «${name}» (${agentId}): aveva già consegnato il report ma restava attivo da ${minutes} minuti${waitingOn(command)}. Il suo report resta valido; se ti serviva quell'attesa, rilanciala con una scadenza.`
 
+// Lavoro ancora vivo dietro l'attesa di un agente consegnato (0.18.0): i pid che i suoi comandi aspettano
+// (`kill -0 N`, `ps -p N`, `wait N`, `lsof -p N`, `/proc/N`) e i file assoluti che citano.
+export const waitedPids = (commands: readonly string[]): number[] => {
+  const pids = new Set<number>()
+  for (const command of commands) {
+    for (const match of command.matchAll(/\b(?:kill\s+-(?:0|s\s+0)|ps\b[^;&|\n]*?\s-p|wait|lsof\s+-p)\s+(\d+)\b|\/proc\/(\d+)\b/g)) {
+      const pid = Number(match[1] ?? match[2])
+      if (pid > 1) pids.add(pid)
+    }
+  }
+  return [...pids]
+}
+
+export const waitedFiles = (commands: readonly string[]): string[] => {
+  const files = new Set<string>()
+  for (const command of commands) {
+    for (const match of command.matchAll(/(?:^|[\s'"=<>|(])(\/[^\s'"<>|;&()$*?]+)/g)) {
+      const path = match[1] ?? ''
+      if (!path.startsWith('/dev/') && /\/[^/]+\.[A-Za-z0-9]+$/.test(path)) files.add(path)
+    }
+  }
+  return [...files]
+}
+
+// I programmi di un ciclo di attesa: non sono lavoro. Una shell è lavoro solo se esegue uno script.
+const WAIT_TOOLS = new Set(['sleep', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'tail', 'head', 'cat', 'kill', 'test', '[', 'wc', 'ls', 'pgrep', 'ps', 'date', 'echo', 'printf', 'true', 'false', 'stat', 'tr', 'cut', 'sort', 'uniq', 'tee', 'timeout', 'xargs', 'find', 'lsof'])
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish'])
+
+const isWork = (command: string) => {
+  const [first = '', second] = command.trim().split(/\s+/)
+  const name = first.replace(/^-/, '').split('/').pop() ?? ''
+  if (WAIT_TOOLS.has(name)) return false
+  if (SHELLS.has(name)) return second !== undefined && !second.startsWith('-')
+  return name !== ''
+}
+
+// Dall'uscita di `ps -o pid=,ppid=,command=`: il motivo per non fermare l'agente, se c'è. Un pid atteso
+// ancora vivo, o un processo di lavoro sotto la shell di uno dei suoi comandi (trovata dal testo del
+// comando nel wrapper `eval '…'` del motore); undefined se nulla è vivo.
+export const liveWork = (ps: string, commands: readonly string[], pids: readonly number[]): string | undefined => {
+  const rows = ps
+    .split('\n')
+    .map(line => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+    .filter((match): match is RegExpExecArray => match !== null)
+    .map(match => ({ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] ?? '' }))
+  const short = (text: string) => (text.length > 80 ? `${text.slice(0, 80)}…` : text)
+  for (const pid of pids) {
+    const row = rows.find(candidate => candidate.pid === pid)
+    if (row !== undefined) return `il processo ${pid} atteso è vivo (${short(row.command)})`
+  }
+  const children = new Map<number, typeof rows>()
+  for (const row of rows) children.set(row.ppid, [...(children.get(row.ppid) ?? []), row])
+  for (const command of commands) {
+    const key = command.replace(/'/g, "'\\''").slice(0, 200)
+    if (key.trim() === '') continue
+    const stack = rows.filter(row => row.command.includes(key))
+    const seen = new Set<number>()
+    while (stack.length > 0) {
+      const row = stack.pop()
+      if (row === undefined || seen.has(row.pid)) continue
+      seen.add(row.pid)
+      if (!row.command.includes(key) && isWork(row.command)) return `il comando ha un processo vivo: ${row.pid} ${short(row.command)}`
+      stack.push(...(children.get(row.pid) ?? []))
+    }
+  }
+  return undefined
+}
+
 // Un agente dato attivo ma senza eventi da `minutes` minuti è stantio. 0 spegne la scadenza.
 export const isStale = (lastSeen: number, now: number, minutes: number): boolean =>
   minutes > 0 && now - lastSeen >= minutes * 60_000
