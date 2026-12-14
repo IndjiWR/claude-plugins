@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ConfigRow, EngineInterface, Register, SessionUsage, Timer } from 'claude-code'
 
 import { archiveName, OLD_MS, ownerOf, sweepPlan } from './archivio'
-import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, capByTokens, deliveredLeadNote, deliveredStoppedNote, formatK, appendGaps, SCRIPT_GAPS, handoffModel, isStale, leadFallback, leadPauseFallback, parseVerdict, pauseNote, resumedHandoff, setFront, waitingOn } from './agents'
+import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, capByTokens, deliveredLeadNote, deliveredStoppedNote, formatK, appendGaps, SCRIPT_GAPS, handoffModel, isStale, leadFallback, leadPauseFallback, liveWork, parseVerdict, pauseNote, resumedHandoff, setFront, waitedFiles, waitedPids, waitingOn } from './agents'
 import type { AgentKind } from './agents'
 import { checkHandoff, checkLine } from './controllo'
 import type { AgentInput, ThresholdField, ThresholdNotice, ThresholdWrite, ThresholdZone } from '../types'
@@ -221,6 +221,17 @@ const backgroundCommands = new Map<string, string>()
 const leadNotes: string[] = []
 const endedAgents = new Set<string>()
 const deliveredSince = new Map<string, number>()
+// Gli agenti consegnati già avvisati (toast «lo fermo tra N minuti»): un rinvio per lavoro vivo non riavvisa.
+const deliveredWarned = new Set<string>()
+// Consegna esplicita (0.18.0): chi ha mai chiamato SubagentHandback consegna solo così, e `handedBack` tiene chi
+// l'ha appena fatto. `resumedAgents`: ripresi dopo l'ultima consegna (nuovo turno o tool nuovi), non consegnati
+// finché non consegnano di nuovo. `turnCommands`: i comandi Bash e Monitor del turno, per cercare lavoro vivo.
+const handbackAgents = new Set<string>()
+const handedBack = new Set<string>()
+const resumedAgents = new Set<string>()
+const turnCommands = new Map<string, string[]>()
+// L'ultimo motivo di rinvio registrato nel log per agente: un rinvio uguale non si ripete.
+const liveLogged = new Map<string, string>()
 const stoppedAgents = new Set<string>()
 const leadAsked = new Set<string>()
 // Contesto dell'ultimo passo di ogni agente (turn.step), in token: le zone degli agenti sono in token assoluti.
@@ -1491,9 +1502,39 @@ const scheduleStaleCheck = ($: EngineInterface, busy: readonly AgentInfo[], now:
 // senza un nuovo inizio e il motore non lo dà running come task. Un teammate torna running tra un turno e l'altro:
 // è consegnato solo se, dopo una fine turno vista, resta waiting su una shell sua (idle aspetta un messaggio; un
 // waiting senza shell può essere l'approvazione di un piano) e nessuna validazione del suo handoff è in corso.
+// Un tool di un subagent: SubagentHandback è la consegna; un altro tool dopo una consegna (un messaggio che lo
+// riprende nello stesso giro) lo rende ripreso. I comandi Bash e Monitor del turno servono a cercare lavoro vivo.
+const trackDelivery = (agentId: string, tool: string, command: unknown) => {
+  if (tool === 'SubagentHandback') {
+    handbackAgents.add(agentId)
+    handedBack.add(agentId)
+    resumedAgents.delete(agentId)
+    return
+  }
+  if (handedBack.has(agentId) || endedAgents.has(agentId)) {
+    resumedAgents.add(agentId)
+    handedBack.delete(agentId)
+    endedAgents.delete(agentId)
+    forgetDelivered(agentId)
+  }
+  if (typeof command === 'string' && (tool === 'Bash' || tool === 'Monitor')) {
+    turnCommands.set(agentId, [...(turnCommands.get(agentId) ?? []), command].slice(-20))
+  }
+}
+
+const forgetDelivered = (agentId: string) => {
+  deliveredSince.delete(agentId)
+  deliveredWarned.delete(agentId)
+  liveLogged.delete(agentId)
+}
+
+// Un subagent ripreso dopo la consegna non è consegnato finché non consegna di nuovo; chi usa SubagentHandback
+// consegna solo con quello (la sua fine turno può essere un'attesa).
 const isDelivered = (agent: AgentInfo) =>
   agent.teammateId === undefined
-    ? agent.taskStatus === 'completed' || (endedAgents.has(agent.id) && agent.taskStatus !== 'running')
+    ? !resumedAgents.has(agent.id) &&
+      (!handbackAgents.has(agent.id) || handedBack.has(agent.id)) &&
+      (agent.taskStatus === 'completed' || (endedAgents.has(agent.id) && agent.taskStatus !== 'running'))
     : !isPanelTeammate(agent) &&
       endedAgents.has(agent.id) &&
       agent.status === 'waiting' &&
@@ -1509,12 +1550,29 @@ const agentLabel = (agent: AgentInfo) => `«${agent.description}» (${agent.id})
 const stopDelivered = async ($: EngineInterface, busy: readonly AgentInfo[], now: number, grace = DELIVERED_GRACE_MS, holdsClear = true) => {
   const stopped = new Set<string>()
   // Un agente ripreso dopo l'avviso non è più consegnato: ripartirà da capo se riconsegna.
-  for (const agent of busy) if (!isDelivered(agent)) deliveredSince.delete(agent.id)
+  for (const agent of busy) if (!isDelivered(agent)) forgetDelivered(agent.id)
   for (const agent of busy.filter(isDelivered)) {
     const command = backgroundCommands.get(agent.id)
     const since = deliveredSince.get(agent.id)
-    if (since === undefined) {
+    const isDue = since === undefined || !deliveredWarned.has(agent.id) || now - since >= grace
+    if (isDue && !leadAsked.has(agent.id) && !stopping.has(agent.id)) {
+      // Lavoro ancora vivo dietro l'attesa: niente avviso né stop, si ricontrolla tra `grace`.
+      const live = await liveWorkOf($, agent.id, since ?? now - grace)
+      // Durante l'attesa di ps l'agente può essere ripartito: allora non è più consegnato.
+      if (!isDelivered(agent) || deliveredSince.get(agent.id) !== since) continue
+      if (live !== undefined) {
+        deliveredSince.set(agent.id, now)
+        if (liveLogged.get(agent.id) !== live) {
+          liveLogged.set(agent.id, live)
+          log($, `${agentLabel(agent)} ha consegnato ma il lavoro che aspetta è ancora vivo (${live}): non lo fermo, ricontrollo tra ${grace / 60_000} minuti`)
+        }
+        continue
+      }
+      liveLogged.delete(agent.id)
+    }
+    if (since === undefined || !deliveredWarned.has(agent.id)) {
       deliveredSince.set(agent.id, now)
+      deliveredWarned.add(agent.id)
       const held = holdsClear ? ' e trattiene il clear' : ''
       const text = `${agentLabel(agent)} ha consegnato ma resta attivo${waitingOn(command)}${held}: lo fermo tra ${grace / 60_000} minuti (TaskStop ${agent.id})`
       $.ui.toast(`auto-clear-context: ${text}`)
@@ -1535,7 +1593,7 @@ const stopDelivered = async ($: EngineInterface, busy: readonly AgentInfo[], now
       const minutes = Math.round((now - since) / 60_000)
       stopped.add(agent.id)
       stoppedAgents.add(agent.id)
-      deliveredSince.delete(agent.id)
+      forgetDelivered(agent.id)
       backgroundCommands.delete(agent.id)
       const held = holdsClear ? ' e tratteneva il clear' : ''
       const text = `agente ${agentLabel(agent)} fermato con TaskStop: aveva consegnato ma restava attivo da ${minutes} minuti${waitingOn(command)}${held}`
@@ -1556,6 +1614,25 @@ const stopDelivered = async ($: EngineInterface, busy: readonly AgentInfo[], now
   return stopped
 }
 
+// Il motivo per non fermare un agente consegnato: un pid che i suoi comandi aspettano ancora vivo, un processo di
+// lavoro sotto un suo comando, o un file citato dai comandi cambiato dopo `since`. undefined se nulla è vivo o se
+// i controlli non riescono (si ferma come prima).
+const liveWorkOf = async ($: EngineInterface, agentId: string, since: number): Promise<string | undefined> => {
+  const commands = [...new Set([...(turnCommands.get(agentId) ?? []), ...[backgroundCommands.get(agentId) ?? ''].filter(Boolean)])]
+  if (commands.length === 0) return undefined
+  const ps = await $.process
+    .run(['ps', '-axww', '-o', 'pid=,ppid=,command='], { timeoutMs: 5000 })
+    .then(run => (run.exitCode === 0 ? run.stdout : ''))
+    .catch(() => '')
+  const live = ps === '' ? undefined : liveWork(ps, commands, waitedPids(commands))
+  if (live !== undefined) return live
+  for (const file of waitedFiles(commands).slice(0, 10)) {
+    const stat = await $.fs.stat(file).catch(() => undefined)
+    if (stat !== undefined && stat.mtimeMs > since) return `il file ${file} cresce`
+  }
+  return undefined
+}
+
 // Sorveglianza dei consegnati anche senza handoff: a ogni fine turno e a tempo, alla scadenza più vicina.
 const watchDelivered = async ($: EngineInterface) => {
   deliveredTimer?.cancel()
@@ -1565,9 +1642,11 @@ const watchDelivered = async ($: EngineInterface) => {
   const list = await orElse($.agent.list(), [] as readonly AgentInfo[])
   // Agenti spariti dall'elenco: niente conti né comandi rimasti.
   const listed = new Set(list.map(agent => agent.id))
-  for (const id of [...deliveredSince.keys()]) if (!listed.has(id)) deliveredSince.delete(id)
+  for (const id of [...deliveredSince.keys()]) if (!listed.has(id)) forgetDelivered(id)
   for (const id of [...backgroundCommands.keys()]) if (!listed.has(id)) backgroundCommands.delete(id)
   for (const id of [...leadAsked]) if (!listed.has(id)) leadAsked.delete(id)
+  for (const set of [resumedAgents, handbackAgents, handedBack]) for (const id of [...set]) if (!listed.has(id)) set.delete(id)
+  for (const id of [...turnCommands.keys()]) if (!listed.has(id)) turnCommands.delete(id)
   const busy = list.filter(
     agent => BUSY.includes(agent.status) && !ownAgents.has(agent.id) && !stoppedAgents.has(agent.id) && agent.type !== VALIDATOR,
   )
@@ -1806,9 +1885,13 @@ export const register: Register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) isMainBusy = true
     else {
-      // L'agente riparte (anche ripreso dopo un TaskStop): non è più consegnato né fermato.
+      // L'agente riparte (anche ripreso dopo un TaskStop): non è più consegnato né fermato, e se aveva
+      // consegnato conta come ripreso finché non consegna di nuovo.
+      if (endedAgents.has(e.agentId) || handedBack.has(e.agentId)) resumedAgents.add(e.agentId)
+      handedBack.delete(e.agentId)
+      turnCommands.delete(e.agentId)
       endedAgents.delete(e.agentId)
-      deliveredSince.delete(e.agentId)
+      forgetDelivered(e.agentId)
       stoppedAgents.delete(e.agentId)
       leadAsked.delete(e.agentId)
       // Contano solo i comandi in background del turno in corso: una shell vecchia non fa un consegnato.
@@ -1827,6 +1910,8 @@ export const register: Register = (on, options) => {
       const agentId = e.agentId
       if (!e.isAborted) {
         endedAgents.add(agentId)
+        // Senza SubagentHandback la fine turno è la consegna.
+        if (!handbackAgents.has(agentId)) resumedAgents.delete(agentId)
         await checkHandoffAtEnd($, agentId, e.answer).catch((error: unknown) => log($, `handoff atteso non controllato: ${errorText(error)}`))
       }
       if (e.isAborted) {
@@ -1954,6 +2039,7 @@ export const register: Register = (on, options) => {
       const wait = handoffWaits.get(e.agentId ?? 'main')
       if (wait !== undefined) wait.isSkillRun = true
     }
+    if (e.agentId !== undefined) trackDelivery(e.agentId, e.tool, call.command)
     if (e.agentId !== undefined && typeof call.command === 'string' && (call.run_in_background === true || e.tool === 'Monitor')) {
       backgroundCommands.set(e.agentId, call.command)
     }

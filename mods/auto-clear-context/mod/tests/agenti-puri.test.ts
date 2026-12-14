@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, appendGaps, capByTokens, handoffModel, isStale, leadFallback, parseVerdict, pauseNote, resumedHandoff, setFront } from '../hooks/agents'
+import { agentHandoffPath, agentLimits, agentResume, agentZoneNote, agentZoneOf, appendGaps, capByTokens, handoffModel, isStale, leadFallback, liveWork, parseVerdict, pauseNote, resumedHandoff, setFront, waitedFiles, waitedPids } from '../hooks/agents'
 
 const main = agentLimits(true, 120_000, 150_000)
 const path = '.claude/handoff/pending/s1--a7.md'
@@ -183,4 +183,32 @@ test('capByTokens: per ogni livello la più bassa fra percentuale e token', () =
   expect(capByTokens(pct, Number.NaN, 0, 1_000_000)).toEqual(pct)
   // Una soglia in token minuscola non spegne il monitor: almeno 0,1%.
   expect(capByTokens(pct, 40, 0, 1_000_000).soft).toBe(0.1)
+})
+
+test('waitedPids: kill -0, ps -p, wait e /proc; niente pid 0 o 1', () => {
+  expect(waitedPids(['while kill -0 76360 2>/dev/null; do sleep 3; done', 'ps -o pid= -p 812', 'wait 99; ls /proc/4242/fd', 'kill -0 1'])).toEqual([76360, 812, 99, 4242])
+  expect(waitedPids(['sleep 3', 'kill 500'])).toEqual([])
+})
+
+test('waitedFiles: percorsi assoluti con estensione, mai /dev', () => {
+  const wait = "until grep -qE '^ESITO' /tmp/integ3.log 2>/dev/null; do sleep 3; done; tail -12 /tmp/integ3.log"
+  expect(waitedFiles([wait, 'tools/integra.sh > /tmp/out.txt 2>&1 < /dev/null'])).toEqual(['/tmp/integ3.log', '/tmp/out.txt'])
+})
+
+test('liveWork: pid atteso vivo, figli di lavoro sotto la shell del comando; i cicli di attesa no', () => {
+  const command = 'tools/integra.sh x > /tmp/i.log 2>&1'
+  const shell = (pid: number, text: string) => `${pid} 1 /bin/zsh -c source /s.sh && eval '${text.replace(/'/g, "'\\''")}' < /dev/null`
+  expect(liveWork('76360 1 /bin/bash tools/integra.sh x', [], [76360])).toContain('76360')
+  expect(liveWork([shell(10, command), '11 10 /bin/bash tools/integra.sh x', '12 11 python3 -m pytest'].join('\n'), [command], [])).toContain('11')
+  const until = "until [ -n \"$(sed -n '/a\\|b/p' /tmp/out)\" ]; do sleep 3; done"
+  expect(liveWork([shell(20, until), '21 20 sleep 3', '22 20 /bin/zsh -c x', '23 22 sed -n /a/p /tmp/out'].join('\n'), [until], [])).toBeUndefined()
+  expect(liveWork('', [command], [76360])).toBeUndefined()
+})
+
+test('liveWork: comandi corti o prefissi di altri non prendono processi estranei', () => {
+  const shell = (pid: number, text: string) => `${pid} 1 /bin/zsh -c source /s.sh && eval '${text}' < /dev/null`
+  const other = [shell(30, 'git status && make build-all'), '31 30 make build-all', shell(40, 'cd /p && tools/run.sh lungo'), '41 40 /bin/bash tools/run.sh lungo'].join('\n')
+  expect(liveWork(other, ['git status', 'ls'], [])).toBeUndefined()
+  expect(liveWork(other, ['cd /p && tools/run.sh'], [])).toBeUndefined()
+  expect(liveWork(other, ['cd /p && tools/run.sh lungo'], [])).toContain('41')
 })
