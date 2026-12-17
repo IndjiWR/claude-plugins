@@ -8,6 +8,7 @@ Mod per Claude Code: prima che un prompt lungo arrivi alla sessione, lo trasform
 - Scatta quando il prompt ha almeno **400 caratteri**, almeno **2 segnali** di lavoro strutturato (verbo d'azione, elenco, più requisiti, percorsi, parole di progetto) e al massimo il **60%** di codice o log incollato.
 - Non tocca i comandi slash né i prompt che iniziano con `!raw <testo>`: passano così come sono. Usa `!raw` quando vuoi inviare un testo lungo senza brief.
 - Non interviene nelle sessioni avviate in background (`claude --bg`): lì il prompt passa così com'è; `/prompt-builder <testo>` resta disponibile.
+- Non interviene nelle sessioni aperte nell'app desktop, comprese le chiamate vocali, dove non si fa in tempo a rispondere (opzione `saltaInDesktop`); `/prompt-builder <testo>` resta disponibile.
 - Sotto la soglia il prompt passa senza modifiche.
 
 ## Flusso
@@ -44,6 +45,7 @@ Se nessuno dei due esiste, vengono usati i primi ~3000 caratteri di `CLAUDE.md`.
 | `minSignals` | `2` | Segnali minimi di lavoro strutturato |
 | `model` | `sonnet` | Modello per intervista e stesura del brief |
 | `maxQuestions` | `5` | Domande massime, da 0 a 8 (0 salta l'intervista) |
+| `saltaInDesktop` | `true` | Nell'app desktop il prompt passa senza domanda |
 
 ## Ripiego: skill `prompt-builder:prompt-builder`
 
