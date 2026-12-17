@@ -6,7 +6,7 @@ import { hasLimits, isStale, limitColor, limitLine, limitsText, localOffset, pic
 import { ACTIVE, MAIN, addTurn, agentLabel, bar, buildTree, countByStatus, formatCompact, formatDuration, formatTokens, overThreshold, seedAgent, setContext, setModel, shortModel, tokensByModel, totals, usageLevel } from './ledger'
 import type { AgentLike, Row } from './ledger'
 import { agentValue, contextFilePath, contextTokens, ctxCell, ctxText, limitsFrom, mainValue, parseContextFile, zoneOf } from './context'
-import { WARP_LAUNCH, attachCommand, isAttachId, mergeSessions, parseAgents, parseRegistry, pickTerminal, warpLaunchConfig } from './sessions'
+import { WARP_LAUNCH, attachCommand, isAttachId, lastSegment, mergeSessions, parseAgents, parseRegistry, pickTerminal, warpLaunchConfig } from './sessions'
 
 // Cambia il tag se cambia la forma del valore: un reload con un altro tag lo legge come assente.
 export const usageAtom = atom({ plugin: 'agent-monitor', key: 'usage' } as const, {} as UsageMap, { shape: 'usage-1' })
@@ -136,11 +136,19 @@ async function refreshContext($: Ctx) {
   }))
 }
 
+// HOME, o USERPROFILE dove HOME manca (Windows)
+async function homeDir($: Ctx): Promise<string | undefined> {
+  const home = await $.env.get('HOME').catch(() => undefined)
+  return home || (await $.env.get('USERPROFILE').catch(() => undefined))
+}
+
+const firstLine = (text: string) => text.trim().split(/\r?\n/)[0] ?? ''
+
 // Scrive il contesto della sessione per le altre sessioni; fs.write crea le cartelle. Errori ignorati.
 async function publishContext($: Ctx) {
   try {
-    const [home, jobDir] = await Promise.all([$.env.get('HOME'), $.env.get('CLAUDE_JOB_DIR').catch(() => undefined)])
-    const id = jobDir?.split('/').filter(Boolean).pop() || (await $.session.id())
+    const [home, jobDir] = await Promise.all([homeDir($), $.env.get('CLAUDE_JOB_DIR').catch(() => undefined)])
+    const id = (jobDir && lastSegment(jobDir)) || (await $.session.id())
     if (!home || !id) return
     const [usage, rows, at] = await Promise.all([$.session.usage(), $.config.list().catch(() => []), $.clock.now()])
     const limits = limitsFrom(rows)
@@ -183,10 +191,11 @@ async function refreshSessions($: Ctx, registryPath: string): Promise<void> {
   const regP = registryPath ? $.fs.read(registryPath).then(parseRegistry, () => []) : Promise.resolve([])
   try {
     const r = await $.process.run(['claude', 'agents', '--json'], { timeoutMs: 5000 })
-    if (r.exitCode !== 0) throw new Error(`exit ${r.exitCode}`)
+    if (r.exitCode !== 0) throw new Error([`exit ${r.exitCode}`, firstLine(r.stderr)].filter(Boolean).join(': '))
     live = parseAgents(r.stdout)
-  } catch {
-    await update($, sessionsAtom, (s) => ({ ...s, stale: true, at }))
+  } catch (failure) {
+    const error = firstLine(failure instanceof Error ? failure.message : String(failure)) || 'errore'
+    await update($, sessionsAtom, (s) => ({ ...s, stale: true, at, error }))
     return
   }
   const registry = await regP
@@ -198,7 +207,7 @@ async function refreshSessions($: Ctx, registryPath: string): Promise<void> {
 
 // Contesto pubblicato da ogni sessione viva; letture in parallelo, errori ignorati.
 async function withContext($: Ctx, list: ProjectSession[]): Promise<ProjectSession[]> {
-  const home = await $.env.get('HOME').catch(() => undefined)
+  const home = await homeDir($)
   if (!home) return list
   return Promise.all(list.map(async (s) => {
     const c = await $.fs.read(contextFilePath(home, s.id)).then(parseContextFile, () => undefined).catch(() => undefined)
@@ -527,7 +536,7 @@ export const register: Register = (on, options) => {
             </Box>
           )
         })}
-        {sessSnap.stale && <Text dimColor>sessioni non aggiornate</Text>}
+        {sessSnap.stale && <Text dimColor>{trunc(`sessioni non aggiornate${sessSnap.error ? ` · ${sessSnap.error}` : ''}`, 118)}</Text>}
       </Box>
     )
 

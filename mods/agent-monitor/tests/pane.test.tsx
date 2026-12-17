@@ -14,7 +14,9 @@ const AGENTS = [
   { id: 'a2', parentId: 'a1', status: 'completed', name: 'Figlio', description: 'Figlio desc', type: 't' },
 ]
 
-type Cfg = { agents?: unknown[]; placed?: boolean; answer?: string; dismiss?: boolean; failList?: boolean; failStop?: boolean; agentsJson?: string; failAgentsCmd?: boolean; rejectAgentsCmd?: boolean; registry?: string | null; copy?: unknown; failOsascript?: boolean; failOpen?: boolean; failWrite?: boolean; termProgram?: string; home?: string; ctxFiles?: Record<string, string> }
+type Cfg = { agents?: unknown[]; placed?: boolean; answer?: string; dismiss?: boolean; failList?: boolean; failStop?: boolean; agentsJson?: string; failAgentsCmd?: boolean; rejectAgentsCmd?: boolean; registry?: string | null; copy?: unknown; failOsascript?: boolean; failOpen?: boolean; failWrite?: boolean; termProgram?: string; home?: string; userProfile?: string; ctxFiles?: Record<string, string> }
+// Su Windows il motore passa agli hook di $.fs i percorsi in forma C:\...: i confronti usano la forma POSIX.
+const percorsoPosix = (percorso: string) => percorso.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
 const world = (on: On, cfg: Cfg = {}) => {
   mock.store(on)
   // serve a $.turn.complete(...) nei test che riempiono usage: senza handler terminale la chiamata non risolve
@@ -59,16 +61,20 @@ const world = (on: On, cfg: Cfg = {}) => {
     if (st.cfg.failAgentsCmd) return { value: { exitCode: 1, stdout: '', stderr: 'boom' } } as never
     return { value: { exitCode: 0, stdout: st.cfg.agentsJson ?? '[]', stderr: '' } } as never
   })
-  on('env.get', (_, e) => ({ value: (e as { name: string }).name === 'TERM_PROGRAM' ? st.cfg.termProgram : st.cfg.home }) as never)
+  on('env.get', (_, e) => {
+    const name = (e as { name: string }).name
+    return { value: name === 'TERM_PROGRAM' ? st.cfg.termProgram : name === 'USERPROFILE' ? st.cfg.userProfile : st.cfg.home } as never
+  })
   on('fs.write', (_, e) => {
     if (st.cfg.failWrite) throw new Error('EACCES')
-    st.writes.push({ path: e.path, text: e.text })
+    st.writes.push({ path: percorsoPosix(e.path), text: e.text })
     return { value: undefined } as never
   })
   on('fs.read', (_, e) => {
-    st.reads.push(e.path)
-    if (st.cfg.ctxFiles && e.path.includes('/agent-monitor/contesto/')) {
-      const f = st.cfg.ctxFiles[e.path.split('/').pop()!.replace('.json', '')]
+    const percorso = percorsoPosix(e.path)
+    st.reads.push(percorso)
+    if (st.cfg.ctxFiles && percorso.includes('/agent-monitor/contesto/')) {
+      const f = st.cfg.ctxFiles[percorso.split('/').pop()!.replace('.json', '')]
       if (f === undefined) throw new Error('ENOENT')
       return { value: f } as never
     }
@@ -679,6 +685,38 @@ test('sessioni: bodyColumns 40, solo glifo e nome', async ($, on) => {
   expect(row!.text).not.toContain('lav')
   expect(row!.text).not.toContain('fatto')
   await ui.unmount()
+})
+
+test('sessioni: stale per uscita non zero mostra codice e stderr del comando', async ($, on) => {
+  const st = world(on, { agentsJson: SLIVE, registry: SREG })
+  await run($)
+  st.cfg.failAgentsCmd = true
+  await advanceDrawn($, st, 10_000)
+  expect(st.sessions!.error).toBe('exit 1: boom')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
+  expect(await ui.find({ type: 'Text', text: /sessioni non aggiornate · exit 1: boom/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('sessioni: stale per comando che rifiuta mostra il motivo, una lettura riuscita lo toglie', async ($, on) => {
+  const st = world(on, { agentsJson: SLIVE, registry: SREG })
+  await run($)
+  st.cfg.rejectAgentsCmd = true
+  await advanceDrawn($, st, 10_000)
+  expect(st.sessions!.error).toBeTruthy()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
+  expect(await ui.find({ type: 'Text', text: new RegExp(`sessioni non aggiornate · ${st.sessions!.error}`) })).toBeDefined()
+  await ui.unmount()
+  st.cfg.rejectAgentsCmd = false
+  await advanceDrawn($, st, 10_000)
+  expect(st.sessions!.stale).toBe(false)
+  expect(st.sessions!.error).toBeUndefined()
+})
+
+test('sessions context: senza HOME legge sotto USERPROFILE', async ($, on) => {
+  const st = world(on, { agentsJson: LIVE2, registry: '{}', userProfile: 'C:\\Users\\u', ctxFiles: { s1: CTX_OK } })
+  await run($)
+  expect(st.reads).toContain('/Users/u/.claude/agent-monitor/contesto/s1.json')
 })
 
 test('sessioni: stale mostra "sessioni non aggiornate"', async ($, on) => {

@@ -19,6 +19,8 @@ Sotto il riepilogo e sopra la tabella degli agenti la sezione **SESSIONI DI PROG
 - **Fonti**: `claude agents --json` (sessioni vive) e il registro della coordinatrice `sessioni.json` (opzione `sessionsRegistry`; vuota = nessun registro). Si vedono le sessioni vive e quelle chiuse nelle ultime 24 ore.
 - **Stati**: `blocc` (in attesa di te, con il motivo), `lav`, `ferma`, `chiusa`; per le chiuse c'è l'esito.
 - **Lettura**: in parallelo agli agenti e al più ogni 10 s, per non lanciare `claude` a ogni aggiornamento.
+- Se `claude agents --json` fallisce, la lista resta quella dell'ultima lettura con la nota "sessioni non aggiornate · <motivo>" (uscita e prima riga dello stderr, o errore del lancio).
+- **Windows**: il registro predefinito è un percorso macOS; imposta `sessionsRegistry` col percorso Windows di `sessioni.json` (es. `C:\Progetti\corporate\coordinatrice\sessioni.json`). Senza registro il progetto è l'ultima cartella del `cwd`. Se `HOME` manca vale `USERPROFILE`.
 - **Dettaglio** della sessione scelta: `id · cwd`, motivo del blocco, esito.
 - **Copia attach**: copia `claude attach <id>` negli appunti. Gli id sono validati come esadecimali.
 - **Apri nel terminale**: solo nella superficie terminale; apre `claude attach <id>` in una nuova finestra del terminale in uso (opzione `terminalApp`, default `auto`):

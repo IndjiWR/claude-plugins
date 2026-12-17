@@ -10,6 +10,11 @@ export const CLOSED_WINDOW_MS = 86_400_000
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
+// Ultimo segmento di un percorso POSIX o Windows
+export function lastSegment(path: string): string | undefined {
+  return path.split(/[\\/]/).filter(Boolean).pop()
+}
+
 // Output di `claude agents --json`: può avere testo prima del primo `[`
 export function parseAgents(text: string): LiveSession[] {
   const start = text.indexOf('[')
@@ -93,7 +98,7 @@ export function mergeSessions(live: readonly LiveSession[], registry: readonly R
     out.push({
       id: l.id,
       name: l.name,
-      project: e?.project ?? (l.cwd.split('/').filter(Boolean).pop() ?? l.name),
+      project: e?.project ?? (lastSegment(l.cwd) ?? l.name),
       cwd: l.cwd,
       state,
       sessionId: l.sessionId,

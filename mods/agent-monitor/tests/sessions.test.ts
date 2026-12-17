@@ -47,6 +47,11 @@ test('mergeSessions: viva senza voce usa ultimo segmento del cwd', () => {
   expect(r[0].project).toBe('claude-plugins')
 })
 
+test('mergeSessions: viva senza voce con cwd Windows usa ultimo segmento del cwd', () => {
+  const r = mergeSessions([live({ id: 'abc123', cwd: 'C:\\Progetti\\corporate' })], [], NOW)
+  expect(r[0].project).toBe('corporate')
+})
+
 test('mergeSessions: stati', () => {
   const r = mergeSessions([
     live({ id: 'aaaaaa', name: 'w', state: 'working' }),

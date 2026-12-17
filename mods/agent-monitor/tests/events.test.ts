@@ -214,16 +214,23 @@ test('turn.step senza agentId: salva il modello sotto MAIN', async ($, on) => {
 })
 
 // Task 3: pubblicazione del contesto della sessione principale
-const ctxWorld = (on: On, opts: { cfg?: boolean; failWrite?: boolean; jobDir?: string } = {}) => {
+// Su Windows il motore passa agli hook di $.fs i percorsi in forma C:\...: i confronti usano la forma POSIX.
+const percorsoPosix = (percorso: string) => percorso.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
+const ctxWorld = (on: On, opts: { cfg?: boolean; failWrite?: boolean; jobDir?: string; home?: string | null; userProfile?: string } = {}) => {
   world(on)
   const writes: { path: string; text: string }[] = []
-  on('env.get', (_, e) => ({ value: (e as { name: string }).name === 'CLAUDE_JOB_DIR' ? opts.jobDir : '/home/u' }) as never)
+  on('env.get', (_, e) => {
+    const name = (e as { name: string }).name
+    if (name === 'CLAUDE_JOB_DIR') return { value: opts.jobDir } as never
+    if (name === 'USERPROFILE') return { value: opts.userProfile } as never
+    return { value: opts.home === null ? undefined : (opts.home ?? '/home/u') } as never
+  })
   on('session.id', () => ({ value: 's1' }) as never)
   on('session.usage', () => ({ value: { context: { tokens: 470, window: 1000, percent: 47 } } }) as never)
   on('config.list', () =>
     ({ value: opts.cfg === false ? [] : [{ key: 'auto-clear-context.threshold', value: 40 }, { key: 'auto-clear-context.hardThreshold', value: 60 }] }) as never)
   on('fs.write', (_, e) => {
-    writes.push({ path: (e as { path: string }).path, text: (e as { text: string }).text })
+    writes.push({ path: percorsoPosix((e as { path: string }).path), text: (e as { text: string }).text })
     if (opts.failWrite) throw new Error('disco pieno')
     return { value: undefined } as never
   })
@@ -247,6 +254,20 @@ test('turn.complete con CLAUDE_JOB_DIR scrive nel file dell id del job', async (
   await $.turn.complete(turn(undefined, 1))
   await flush()
   expect(writes[0].path).toBe('/home/u/.claude/agent-monitor/contesto/741af455.json')
+})
+
+test('turn.complete con CLAUDE_JOB_DIR Windows scrive nel file dell id del job', async ($, on) => {
+  const writes = ctxWorld(on, { jobDir: 'C:\\Users\\u\\.claude\\jobs\\741af455' })
+  await $.turn.complete(turn(undefined, 1))
+  await flush()
+  expect(writes[0].path).toBe('/home/u/.claude/agent-monitor/contesto/741af455.json')
+})
+
+test('turn.complete senza HOME scrive sotto USERPROFILE', async ($, on) => {
+  const writes = ctxWorld(on, { home: null, userProfile: 'C:\\Users\\u' })
+  await $.turn.complete(turn(undefined, 1))
+  await flush()
+  expect(writes[0].path).toBe('/Users/u/.claude/agent-monitor/contesto/s1.json')
 })
 
 test('turn.complete di un subagent non scrive', async ($, on) => {
@@ -292,7 +313,7 @@ test('/agenti testo: ctx sulla riga principale e sulla riga della sessione', asy
   on('process.run', () =>
     ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify([{ id: 's1', name: 'a', kind: 'background', cwd: '/p/a', state: 'working', sessionId: 'x-a' }]) } }) as never)
   on('fs.read', (_, e) => {
-    if ((e as { path: string }).path.includes('/contesto/')) return { value: JSON.stringify({ tokens: 470, window: 1000, percent: 47, zone: 1, at: 5 }) } as never
+    if (percorsoPosix((e as { path: string }).path).includes('/contesto/')) return { value: JSON.stringify({ tokens: 470, window: 1000, percent: 47, zone: 1, at: 5 }) } as never
     throw new Error('ENOENT')
   })
   await $.turn.complete(turn(undefined, 7))
