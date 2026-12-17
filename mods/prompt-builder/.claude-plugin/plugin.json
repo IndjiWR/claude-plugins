@@ -1,6 +1,6 @@
 {
   "name": "prompt-builder",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Prima che un prompt lungo arrivi alla sessione, lo trasforma in un brief chiaro con intervista e proposte approvate; ottimizza i consumi.",
   "author": { "name": "Indji" },
   "userConfig": {
@@ -33,6 +33,12 @@
       "title": "Domande al massimo",
       "description": "Numero massimo di domande dell'intervista, da 0 a 8. 0 salta l'intervista.",
       "default": 5
+    },
+    "saltaInDesktop": {
+      "type": "boolean",
+      "title": "Salta nell'app desktop",
+      "description": "Se attivo, nelle sessioni aperte nell'app desktop (anche in chiamata vocale) il prompt passa senza la domanda; /prompt-builder resta disponibile.",
+      "default": true
     }
   }
 }

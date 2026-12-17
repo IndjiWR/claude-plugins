@@ -5,7 +5,7 @@ import { runPipeline } from './pipeline'
 import type { AskFn, CompleteFn, PipelineResult } from './pipeline'
 import { isBackground, shouldTrigger, stripRaw } from './trigger'
 
-type Config = { enabled: boolean; minChars: number; minSignals: number; model: string; maxQuestions: number }
+type Config = { enabled: boolean; minChars: number; minSignals: number; model: string; maxQuestions: number; saltaInDesktop: boolean }
 
 const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 
@@ -15,6 +15,7 @@ const readConfig = (o: Record<string, unknown>): Config => ({
   minSignals: num(o.minSignals, 2),
   model: typeof o.model === 'string' && o.model ? o.model : 'sonnet',
   maxQuestions: Math.min(8, Math.max(0, Math.round(num(o.maxQuestions, 5)))),
+  saltaInDesktop: o.saltaInDesktop !== false,
 })
 
 const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -114,6 +115,15 @@ async function runCommand($: any, text: string, cfg: Config): Promise<void> {
   }
 }
 
+async function isInDesktop($: any): Promise<boolean> {
+  try {
+    const superfici: readonly string[] = await $.session.surfaces()
+    return superfici.includes('desktop')
+  } catch {
+    return false
+  }
+}
+
 export const register: Register = (on, options) => {
   const cfg = readConfig(options as Record<string, unknown>)
 
@@ -138,6 +148,7 @@ export const register: Register = (on, options) => {
     }
     if (isBackground(jobDir)) return next(e)
     if (!cfg.enabled || !shouldTrigger(e.text, cfg)) return next(e)
+    if (cfg.saltaInDesktop && (await isInDesktop($))) return next(e)
     let answer: string | undefined
     try {
       answer = await $.ui.ask('Ottimizzo il prompt?', ['Sì', 'No, invia così'])

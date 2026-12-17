@@ -195,3 +195,48 @@ test('env.get che rifiuta: la domanda resta', async ($, on) => {
   await $.prompt.submit(typed(LONG))
   expect(st.asks.includes('Ottimizzo il prompt?')).toBe(true)
 })
+
+const surfaces = (on: On, value: string[] | 'THROW') =>
+  on('session.surfaces', () => {
+    if (value === 'THROW') throw new Error('x')
+    return { value } as never
+  })
+
+test('app desktop: prompt lungo intatto, nessuna ask', async ($, on) => {
+  const st = world(on)
+  surfaces(on, ['desktop'])
+  const r = await $.prompt.submit(typed(LONG))
+  expect(r.text).toBe(LONG)
+  expect(st.asks.length).toBe(0)
+  expect(st.completes).toBe(0)
+})
+
+test('terminale e telefono: la domanda resta', async ($, on) => {
+  const st = world(on)
+  surfaces(on, ['terminal', 'mobile'])
+  await $.prompt.submit(typed(LONG))
+  expect(st.asks.includes('Ottimizzo il prompt?')).toBe(true)
+})
+
+test('app desktop con saltaInDesktop false: la domanda resta', { options: { saltaInDesktop: false } }, async ($, on) => {
+  const st = world(on)
+  surfaces(on, ['desktop'])
+  await $.prompt.submit(typed(LONG))
+  expect(st.asks.includes('Ottimizzo il prompt?')).toBe(true)
+})
+
+test('session.surfaces che rifiuta: la domanda resta', async ($, on) => {
+  const st = world(on)
+  surfaces(on, 'THROW')
+  await $.prompt.submit(typed(LONG))
+  expect(st.asks.includes('Ottimizzo il prompt?')).toBe(true)
+})
+
+test('app desktop: /prompt-builder compone ancora il brief', async ($, on) => {
+  const st = world(on, [ANALYSIS, BRIEF], ['Invia'])
+  surfaces(on, ['desktop'])
+  await $.command.run({ command: 'prompt-builder', args: ' ' + LONG, origin: { kind: 'composer' }, presentation: 'text' } as never)
+  for (let i = 0; i < 50 && st.prompts.length === 0; i++) await new Promise(r => setTimeout(r, 5))
+  expect(st.prompts.length).toBe(1)
+  expect(st.prompts[0].text.includes('# Brief: login')).toBe(true)
+})
