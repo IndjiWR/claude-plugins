@@ -296,3 +296,45 @@ test('Fatto quando: comandi, file attesi ed esiti osservabili passano; le altre 
     '### Fatto quando\n- `npm test` → verdi',
   ]) expect({ goal, gaps: goalGaps(goal) }).toEqual({ goal, gaps: [] })
 })
+
+test('Fatto quando: un fatto osservabile basta, anche senza comando', () => {
+  for (const goal of [
+    "- Fatto quando: il PDF è consegnato all'utente.",
+    '- Fatto quando: la suite è verde e il ramo è unito in main.',
+    "- Fatto quando: l'utente dà l'ok alla bozza.",
+    '- Fatto quando: il report è in `docs/report.md`.',
+    '- Fatto quando: `claude plugin test .` senza errori.',
+    '- Fatto quando: la pagina è pubblicata.',
+  ]) expect({ goal, gaps: goalGaps(goal) }).toEqual({ goal, gaps: [] })
+})
+
+test('Fatto quando: il criterio può stare nel paragrafo o nell\'elenco che segue', () => {
+  expect(goalGaps('Fare x.\n\n### Fatto quando\n`npm test` → verdi')).toEqual([])
+  expect(goalGaps('### Fatto quando\n\nValgono queste:\n- `npm test` → verdi')).toEqual([])
+  expect(goalGaps('Fatto quando valgono tutte queste cose:\n- `npm test` → verdi\n- `npm run build` → ok')).toEqual([])
+  expect(goalGaps('### Fatto quando\nil parser funziona bene').length).toBe(1)
+})
+
+test('Fatto quando: la frase in mezzo alla prosa non è un criterio', () => {
+  expect(goalGaps('Fare x: il lavoro è fatto quando lo dice il cuore.\n- Fatto quando: `npm test` → 0 falliti.')).toEqual([])
+  expect(goalGaps('Fare x.\n- Parser, fatto quando: funziona bene.').length).toBe(1)
+})
+
+test('Stato verificato: conteggi n/m, commit senza backtick, letture e unioni sono prove', () => {
+  for (const entry of [
+    '- `npm test`: 12/12',
+    '- `npm test`: 9/10',
+    '- `tests/a.py`: 10/10',
+    '- Commit 94aea0db3 sul ramo, albero pulito.',
+    '- Verificato leggendo `src/a.ts`.',
+    '- Letto `config.json`: la chiave `theme` vale `dark`.',
+    '- Ramo `fix/parser-lento` unito in `main`.',
+  ]) expect({ entry, gaps: stateGaps(entry) }).toEqual({ entry, gaps: [] })
+  // Una data non è un esito.
+  expect(stateGaps('- Parser finito in `src/parser.ts` il 21/12.').length).toBe(1)
+})
+
+test('Stato verificato: il paragrafo che introduce una tabella non conta, la tabella sì', () => {
+  expect(stateGaps('Esiti dei controlli:\n\n| Controllo | Esito |\n|---|---|\n| `npm test` | 12 verdi |')).toEqual([])
+  expect(stateGaps('Esiti dei controlli:\n\nIl parser è finito.').length).toBe(1)
+})

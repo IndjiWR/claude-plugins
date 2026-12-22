@@ -60,6 +60,8 @@ const sectionsOf = (text: string) => {
 
 const BULLET = /^(?:[-*+]|\d+[.)])\s+/
 const GOAL = /fatto quando/i
+// Un criterio comincia una frase o ha i due punti: «il lavoro è fatto quando…» in mezzo alla prosa non lo è.
+const GOAL_START = /(?:^|[.;:!?()\n])[\s*_>-]*fatto quando|fatto quando\**\s*(?:\([^)]*\))?\**\s*:/i
 const GOAL_LINE = /^\**fatto quando/i
 type Entry = { text: string; isBullet: boolean }
 
@@ -98,17 +100,30 @@ const entriesOf = (lines: readonly string[]): Entry[] => {
 }
 
 // Il testo dopo «Fatto quando (…):».
-const goalText = (text: string) => text.slice(text.search(GOAL)).replace(/^fatto quando\**\s*(?:\([^)]*\))?[\s*]*:?[\s*]*/i, '')
+const goalText = (text: string) => {
+  const start = text.slice(text.search(GOAL_START))
+  return start.slice(start.search(GOAL)).replace(/^fatto quando\**\s*(?:\([^)]*\))?[\s*]*:?[\s*]*/i, '')
+}
 
-// I criteri «Fatto quando» di «Obiettivo»; uno senza testo proprio prende le voci d'elenco che lo seguono.
+// I criteri «Fatto quando» di «Obiettivo». Uno senza testo proprio prende il paragrafo che lo segue; se il testo manca
+// o finisce coi due punti, anche le voci d'elenco seguenti.
 const goalsOf = (entries: readonly Entry[]) =>
   entries.flatMap((entry, i) => {
-    if (!GOAL.test(entry.text)) return []
-    const own = goalText(entry.text)
-    if (own.trim() !== '') return [own]
-    const rest = entries.slice(i + 1)
-    const end = rest.findIndex(next => !next.isBullet || GOAL.test(next.text))
-    return [(end < 0 ? rest : rest.slice(0, end)).map(next => next.text).join('\n')]
+    if (!GOAL_START.test(entry.text)) return []
+    const parts = [goalText(entry.text)]
+    let next = i + 1
+    const isOpen = () => /^$|:\**$/.test(parts.join('\n').trim())
+    const at = (index: number) => {
+      const found = entries[index]
+      return found === undefined || GOAL_START.test(found.text) ? undefined : found
+    }
+    const paragraph = at(next)
+    if (parts[0]?.trim() === '' && paragraph?.isBullet === false) {
+      parts.push(paragraph.text)
+      next += 1
+    }
+    if (isOpen()) for (let item = at(next); item?.isBullet === true; item = at(++next)) parts.push(item.text)
+    return [parts.join('\n').trim()]
   })
 
 // Una prova forte: un comando, un tool, un commit, un URL, un blocco di codice, le parole dell'utente o come si è controllato.
@@ -117,25 +132,34 @@ const isTool = (code: string) => /^[a-z][a-z0-9-]*(?:_+[a-z0-9-]+)+$/i.test(code
 const isCommit = (code: string) => /^(?=.*\d)[0-9a-f]{7,40}$/i.test(code)
 const BARE_COMMAND = /(?:^|[\s(:])(?:npm|npx|pnpm|yarn|git|gh|pytest|python3?|node|cargo|curl|grep)\s+[\w./-]+/
 const SOURCE =
-  /https?:\/\/|```|~~~|\b(?:SendMessage|screenshot|browser|in chat|vot[oi])\b|\butente\b[^.;]*\b(?:ha|hanno|conferm|approv|scel|rispo|dett|vist|sì)|\b(?:conferm|approv|scel|rispo|dett|vist|chiest)\w*[^.;]*\butente\b|\b(?:verificat|controllat|misurat|provat)\w*\s+(?:con|in|da|su)\b|\b(?:confronto con|esito d)/i
+  /https?:\/\/|```|~~~|\bcommit\s+[0-9a-f]{7,40}\b|\b(?:SendMessage|screenshot|browser|in chat|vot[oi])\b|\butente\b[^.;]*\b(?:ha|hanno|conferm|approv|scel|rispo|dett|vist|sì)|\b(?:conferm|approv|scel|rispo|dett|vist|chiest)\w*[^.;]*\butente\b|\b(?:verificat|controllat|misurat|provat)\w*\s+(?:con|in|da|su)\b|\b(?:confronto con|esito d)/i
 // Una prova debole, che richiede un esito esplicito: un file, una chiamata (`build("x")`) o un tool come `ListAgents`.
 const isWeak = (code: string) => code.includes('/') || /\.[a-z][a-z0-9]{0,9}$/i.test(code) || /\w\(.*\)/.test(code) || /^(?:[A-Z][a-z]+){2,}$/.test(code)
 // Un esito esplicito.
 const OUTCOME =
-  /→|->|=>|[≥≤]|\d|\b(?:verd[ei]|pass\w*|fallit\w*|failed|vuot[oaie]|pulit[oaie]|esist\w*|present[ei]|assent[ei]|success\w*|nessun\w*|ugual[ei]|identic\w*|ok)\b/i
-// Ore e date non sono esiti.
-const TIMES = /\b\d{4}-\d{2}-\d{2}\S*|\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g
+  /→|->|=>|[≥≤]|\d|\b(?:verd[ei]|pass\w*|fallit\w*|failed|vuot[oaie]|pulit[oaie]|esist\w*|present[ei]|assent[ei]|success\w*|nessun\w*|ugual[ei]|identic\w*|ok|unit[oaie]|leggendo|vale|valgono)\b/i
+// Ore e date non sono esiti; `n/m` è un conteggio se i due numeri sono uguali o se c'è una prova forte.
+const TIMES = /\b\d{4}-\d{2}-\d{2}\S*|\b\d{1,2}[:.]\d{2}\b/g
+const DATES = /\b(\d{1,2})\/(?!\1\b)\d{1,2}(?:\/\d{2,4})?\b/g
+// Un fatto osservabile: basta a un «Fatto quando», che descrive qualcosa ancora da fare.
+const OBSERVABLE =
+  /\b(?:utente|(?:consegn|pubblic|push|committ|invi|salv|cre|install|rilasci|approv|conferm|complet)at[oaie]|scritt[oaie]|online|senza error[ei])\b/i
 
 // La voce porta una prova con il suo esito? Nel dubbio sì: un handoff buono non deve restare fermo per una frase.
 export const hasProof = (text: string) => {
   if (/^\W*(?:nessun[oa]?|niente|nulla|n\/a)\W*$/i.test(text) || /^\W*non (?:verificat|provat)|\bnon ancora\b/i.test(text)) return true
   const codes = [...text.matchAll(/`([^`\n]+)`/g)].map(match => (match[1] ?? '').trim())
   const prose = text.replace(/`[^`\n]+`/g, ' ').replace(TIMES, ' ')
-  const hasOutcome = OUTCOME.test(prose)
   if (codes.some(code => isCommand(code) || isTool(code) || isCommit(code)) || BARE_COMMAND.test(prose) || SOURCE.test(text)) {
-    return hasOutcome || (prose.match(/\p{L}{2,}/gu) ?? []).length >= 3
+    return OUTCOME.test(prose) || (prose.match(/\p{L}{2,}/gu) ?? []).length >= 3
   }
-  return hasOutcome && codes.some(isWeak)
+  return OUTCOME.test(prose.replace(DATES, ' ')) && codes.some(isWeak)
+}
+
+// Un criterio di fine passa anche con un file atteso, un esito o un fatto osservabile, senza comando.
+const hasGoal = (text: string) => {
+  const prose = text.replace(TIMES, ' ').replace(DATES, ' ')
+  return hasProof(text) || OUTCOME.test(prose) || OBSERVABLE.test(prose) || [...text.matchAll(/`([^`\n]+)`/g)].some(match => isWeak(match[1] ?? ''))
 }
 
 const quoted = (text: string) => {
@@ -149,7 +173,9 @@ const proofGaps = (text: string, sections: ReturnType<typeof sectionsOf>) => {
   const gaps: string[] = []
   const state = entriesIn('Stato verificato')
   const bullets = state.filter(entry => entry.isBullet)
-  for (const entry of bullets.length > 0 ? bullets : state) {
+  // Senza elenco valgono i paragrafi, tranne quello che ne introduce un altro («Esiti:» prima di una tabella).
+  const paragraphs = state.filter((entry, i) => i === state.length - 1 || !/:\**\s*$/.test(entry.text))
+  for (const entry of bullets.length > 0 ? bullets : paragraphs) {
     if (!hasProof(entry.text)) {
       gaps.push(
         `«Stato verificato», voce senza comando ed esito: «${quoted(entry.text)}» (aggiungi \`comando\` → esito, o la fonte: tool, commit, parole dell'utente; se non è provata va in «Ipotesi da verificare»)`,
@@ -158,7 +184,7 @@ const proofGaps = (text: string, sections: ReturnType<typeof sectionsOf>) => {
   }
   const goals = goalsOf(entriesIn('Obiettivo'))
   for (const goal of goals) {
-    if (!hasProof(goal)) gaps.push(`«Fatto quando» senza comando ed esito atteso: «${quoted(goal)}» (aggiungi \`comando\` → esito, il file atteso o il fatto osservabile)`)
+    if (!hasGoal(goal)) gaps.push(`«Fatto quando» senza comando ed esito atteso: «${quoted(goal)}» (aggiungi \`comando\` → esito, il file atteso o il fatto osservabile)`)
   }
   if (goals.length === 0 && !GOAL.test(text) && sections.some(section => norm(section.name).startsWith('obiettivo'))) {
     gaps.push('manca «Fatto quando» in «Obiettivo»: aggiungi il criterio con comando ed esito atteso')
