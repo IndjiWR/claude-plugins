@@ -4,8 +4,8 @@ import { dirtyFiles, handoffChecks, isCited } from '../hooks/controllo'
 
 const TOOL = 'mcp__auto-clear-context__check_handoff'
 
-// Un handoff completo nel formato della skill; `mods` e `refs` sostituiscono le righe di «Modifiche» e «Riferimenti».
-const handoff = (opts: { front?: string; mods?: string; refs?: string; extra?: string } = {}) =>
+// Un handoff completo nel formato della skill; le opzioni sostituiscono le righe della loro sezione.
+const handoff = (opts: { front?: string; goal?: string; state?: string; mods?: string; refs?: string; extra?: string } = {}) =>
   [
     '---',
     'status: ready',
@@ -15,13 +15,13 @@ const handoff = (opts: { front?: string; mods?: string; refs?: string; extra?: s
     '# Handoff: prova',
     '',
     '## Obiettivo',
-    'Fare x.',
+    opts.goal ?? 'Fare x.\n- Fatto quando: `npm test` → 0 falliti.',
     '',
     "## Vincoli dell'utente",
     '- "niente"',
     '',
     '## Stato verificato',
-    '- test: `npm test` → verdi',
+    opts.state ?? '- test: `npm test` → verdi',
     '',
     '## Modifiche',
     opts.mods ?? '- `src/a.ts:12`: cambiato.\n- Non committato: nessuno',
@@ -218,4 +218,81 @@ test('check_handoff: fuori da git niente controlli git; percorso relativo risolt
 test('check_handoff: file assente', async ($, on) => {
   world(on)
   expect(await call($, '/repo/nulla.md')).toContain('handoff non leggibile')
+})
+
+// Le lacune di una sola sezione: voci di «Stato verificato» o di «Fatto quando».
+const stateGaps = (state: string) => handoffChecks(handoff({ state })).gaps
+const goalGaps = (goal: string) => handoffChecks(handoff({ goal })).gaps
+
+test('Stato verificato: ogni voce senza prova è una lacuna, con la voce citata e il rimedio', () => {
+  const gaps = stateGaps('- Il parser è finito.\n- test: `npm test` → verdi\n- Memoria aggiornata (vedi Riferimenti).')
+  expect(gaps.length).toBe(2)
+  expect(gaps[0]).toContain('«Stato verificato»')
+  expect(gaps[0]).toContain('Il parser è finito.')
+  expect(gaps[0]).toContain('Ipotesi da verificare')
+  expect(gaps[1]).toContain('Memoria aggiornata')
+})
+
+test('Stato verificato: un comando senza esito e un file citato senza esito sono lacune', () => {
+  expect(stateGaps('- Test: `npm test`').length).toBe(1)
+  expect(stateGaps('- Parser finito in `src/parser.ts`.').length).toBe(1)
+  // «test nel repo» è prosa, non un comando.
+  expect(stateGaps('- Repo senza remote. Nessun test nel repo dopo la rimozione.').length).toBe(1)
+  // L'ora non è un esito.
+  expect(stateGaps('- Attesa: `coordinatrice/attendi.sh` rilanciata alle 22:50.').length).toBe(1)
+})
+
+test('Stato verificato: prove equivalenti al comando non sono lacune', () => {
+  for (const entry of [
+    "- L'utente ha confermato in chat lo stile acquerello.",
+    '- Pagina pubblicata (esito di `publish_files`): versione `17978-3157`.',
+    '- Pagina online: https://claude.ai/artifact/abc, visibile solo al proprietario.',
+    '- Report di fase 1: SendMessage alla coordinatrice → success true.',
+    '- Mappa delle opzioni: 116 richieste, nessuna mancante (confronto con node).',
+    '- Musica: 9 mp3 e `brani.json` in `web/lega/musica/`.',
+    '- Parser unito nel commit `94aea0db3`, albero pulito.',
+    '- `pytest tests/a.py` 4 verdi e `tests/b.py` 3 verdi.',
+    '- npm test → 12 passati',
+    '- NON verificato a occhio il rendering: vedi Ipotesi.',
+    '- `ListAgents`: nessun teammate running.',
+    '- Scena: `scenes.build("soak")` → evento a frame 10.',
+    '- Test non ancora lanciati.',
+    '- nessuno',
+    'nessuno',
+  ]) expect({ entry, gaps: stateGaps(entry) }).toEqual({ entry, gaps: [] })
+})
+
+test('Stato verificato: la prova può stare a capo, in una sotto-voce o in un blocco di codice', () => {
+  expect(stateGaps('- La suite è verde sul ramo\n  del parser: `npm test`\n  → 12 passati')).toEqual([])
+  expect(stateGaps('- Voti letti:\n  - `db_list` su risposte → 21 documenti\n  - stile: acquerello')).toEqual([])
+  expect(stateGaps('- La suite è verde:\n```\nnpm test\n12 passati\n```\n- Parser finito.').length).toBe(1)
+})
+
+test('Stato verificato: senza elenco vale il paragrafo; la riga che introduce un elenco non conta', () => {
+  expect(stateGaps('Il parser è finito.').length).toBe(1)
+  expect(stateGaps('La suite passa: `npm test` → 12 verdi.')).toEqual([])
+  expect(stateGaps('Tutto controllato oggi:\n- `npm test` → verdi')).toEqual([])
+  expect(stateGaps('### Test\n1. `npm test` → verdi\n2. Parser finito.').length).toBe(1)
+})
+
+test('Fatto quando: assente, o senza un controllo, è una lacuna', () => {
+  expect(goalGaps('Fare x.')).toEqual(['manca «Fatto quando» in «Obiettivo»: aggiungi il criterio con comando ed esito atteso'])
+  const gaps = goalGaps('Fare x.\n- Fatto quando (parser): il parser funziona bene.\n- Fatto quando (test): `npm test` → 0 falliti.')
+  expect(gaps.length).toBe(1)
+  expect(gaps[0]).toContain('«Fatto quando»')
+  expect(gaps[0]).toContain('il parser funziona bene')
+})
+
+test('Fatto quando: comandi, file attesi ed esiti osservabili passano; le altre righe di Obiettivo non contano', () => {
+  for (const goal of [
+    'Fare x, che serve a y.\n- Nota senza prova.\n- Fatto quando: `npm test` → 0 falliti.',
+    'Fare x. Fatto quando: `npm test` dà 0 falliti.',
+    '**Fatto quando**: esistono `docs/a.json` e `docs/b.md`.',
+    '- Fatto quando il comando `npm test` passa.',
+    '- Fatto quando (riepilogo): il testo è comparso in chat dopo il /clear.',
+    "- Fatto quando (proposte): l'utente ha risposto alle due domande.",
+    '- Fatto quando:\n- `npm test` → verdi\n- `npm run build` → ok',
+    '- Fatto quando:\n  - `npm test` → verdi',
+    '### Fatto quando\n- `npm test` → verdi',
+  ]) expect({ goal, gaps: goalGaps(goal) }).toEqual({ goal, gaps: [] })
 })

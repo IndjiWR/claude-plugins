@@ -20,8 +20,8 @@ description: Salva lo stato del lavoro in .claude/handoff/pending/<id della sess
    - Solo se il percorso qui sopra non contiene un id di sessione, usa quello dell'ultima nota di zona della mod e metti in `session` l'id che compare nel nome di quel file.
    - Se il progetto è un repo git, `.claude/handoff/` deve stare in `.git/info/exclude`; aggiungilo se manca. Niente commit né push di questi file.
 4. **Salta la validazione se è già valida**: se prima di riscrivere il file esisteva con `status: validated` e `validated_hash: sha256:<hash>`, e il corpo (tutto dopo il secondo `---`) ha lo stesso hash (`awk 'c>=2{print} /^---$/{c++}' <file> | shasum -a 256`), non lanciare il validatore: tieni `validated_hash` e `rounds` e vai al passo 5. Se il corpo è cambiato, valida come sotto.
-   **Controllo scriptato**: chiama il tool `mcp__auto-clear-context__check_handoff` con `path` = percorso assoluto del file. Verifica gratis sezioni, dimensione, percorsi citati, `branch`/`head` e `git status`: correggi ogni lacuna che elenca e richiamalo, al più 2 volte dopo la prima chiamata, finché risponde «controllo superato»; le lacune che restano dopo la seconda correzione vanno nella sezione `## Lacune residue` e si prosegue col validatore (se il tool non c'è, controlla tu quei punti).
-   **Fallo validare** dall'agent `auto-clear-context:handoff-validator`, in foreground, con `model: sonnet` (l'effort low è nella sua definizione), passandogli il percorso assoluto del file e, sulla riga dopo, `Controllo scriptato superato: percorsi, branch/HEAD e git status già verificati, non ricontrollarli.` Confronta la sua ricostruzione con lo stato reale, correggi le lacune, ripassa dal controllo scriptato e rilancia.
+   **Controllo scriptato**: chiama il tool `mcp__auto-clear-context__check_handoff` con `path` = percorso assoluto del file. Verifica gratis sezioni, dimensione, percorsi citati, `branch`/`head`, `git status` e una prova per ogni voce di «Stato verificato» e di «Fatto quando»: correggi ogni lacuna che elenca e richiamalo, al più 2 volte dopo la prima chiamata, finché risponde «controllo superato»; le lacune che restano dopo la seconda correzione vanno nella sezione `## Lacune residue` e si prosegue col validatore (se il tool non c'è, controlla tu quei punti).
+   **Fallo validare** dall'agent `auto-clear-context:handoff-validator`, in foreground, con `model: sonnet` (l'effort low è nella sua definizione), passandogli il percorso assoluto del file e, sulla riga dopo, `Controllo scriptato superato: percorsi, branch/HEAD e git status già verificati, non ricontrollarli.` Confronta la sua ricostruzione con lo stato reale. **Con `VERDETTO: completo` vai al passo 5, anche se ci sono NOTE**: sono facoltative, applicane al volo quelle utili senza rilanciarlo. Solo con `da integrare` correggi le lacune, ripassa dal controllo scriptato e rilancia.
    **Tetto: al massimo 2 giri di validator.** Dopo la seconda bocciatura non lanciarne un terzo: aggiungi in fondo la sezione `## Lacune residue` con le lacune che restano (una per riga, con il motivo per cui non le chiudi) e vai al passo 5.
 5. **Segna l'handoff come validato** nel frontmatter: `status: validated`, `validated_at` (ISO 8601), `rounds` e `validated_hash: sha256:<hash del corpo, calcolato come al passo 4>`; `session` resta com'è. Se è un handoff di **pausa** (spegnimento del PC, chiusura notturna, stop chiesto dall'utente) aggiungi `mode: pausa`: la mod esegue /clear e archivia l'handoff, ma non fa ripartire il lavoro.
 6. **Verifica il file con `test -s <percorso assoluto>`**: se fallisce (manca o è vuoto), riscrivilo e non annunciarlo. Poi **chiudi il turno con una sola riga** che nomina il file dell'handoff con il percorso assoluto, senza altre azioni. A fine turno la mod esegue /clear, allega l'handoff alla sessione pulita e fa ripartire il lavoro (con `mode: pausa` resta fermo: l'handoff va in `.claude/handoff/archive/` e si allega al primo prompt dell'utente); se il /clear non arriva, la riga dice da quale file riprendere a mano.
@@ -46,13 +46,13 @@ mode: <solo per una pausa: "pausa"; altrimenti togli la riga>
 
 ## Obiettivo
 <che cosa si costruisce e perché, 2-4 righe>
-- Fatto quando: <criterio verificabile di tutto l'obiettivo, compresa la parte ancora da fare: comando ed esito atteso>
+- Fatto quando: <criterio verificabile di tutto l'obiettivo, compresa la parte ancora da fare: `<comando>` → <esito atteso>, il file atteso o il fatto osservabile; con più parti, una riga «Fatto quando (<parte>)» ciascuna>
 
 ## Vincoli dell'utente
 - "<vincolo citato parola per parola>"
 
 ## Stato verificato
-- <cosa funziona adesso>: `<comando>` → <esito in una riga>
+- <cosa funziona adesso>: `<comando>` → <esito in una riga> (ogni voce ha la sua prova: se non è un comando, la fonte: tool, commit, parole dell'utente)
 
 ## Modifiche
 - `<percorso>[:riga | simbolo]`: <cosa è cambiato e perché, una riga>
@@ -100,7 +100,8 @@ mode: <solo per una pausa: "pausa"; altrimenti togli la riga>
 ## Regole
 
 - **Autosufficiente**: si legge a freddo. Niente "come detto sopra", "quel file", "la soluzione di prima".
-- **Solo fatti verificati** in "Stato verificato"; il resto va in "Ipotesi da verificare". Niente "fatto" senza prova.
+- **Solo fatti verificati** in "Stato verificato"; il resto va in "Ipotesi da verificare". Niente "fatto" senza prova: ogni voce porta comando (o fonte) ed esito, anche quelle su processi avviati, messaggi mandati, tempi e file aggiornati.
+- **Una domanda all'utente in sospeso** si riporta per intero, con che cosa vale come risposta e che cosa fare finché non arriva. Ordine dei passi uguale in "Task" e in "Prossimo passo immediato"; ore con il fuso ("ora locale" o UTC); le variabili (`$W`) definite nella sezione che le usa.
 - **Riferimenti, non contenuti**: percorsi con riga o simbolo; niente output grezzo di tool, stack trace o log interi (al massimo le 2-3 righe che contano).
 - Niente segreti (token, password, chiavi).
 - Percorsi relativi alla root del progetto.

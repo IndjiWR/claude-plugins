@@ -132,12 +132,21 @@ test('handoffModel: modello della skill e punti del validatore, frontmatter da a
   expect(model).toContain('1. **Autosufficiente**: niente rimandi.')
   expect(model).toContain('2. **Prossimo passo immediato**: una sola azione concreta.')
   expect(model).not.toContain('VERDETTO')
+  // I controlli dello script, che il validatore non ripete: chi scrive deve conoscerli.
+  for (const check of ['9.000 caratteri', 'percorsi', '`branch`/`head`', '«Non committato»', '«Stato verificato»', '«Fatto quando»']) expect(model).toContain(check)
+  expect(model).toContain('impedisce la ripresa')
   // Il passo «Raccogli i fatti» e le regole della skill, non la variante agente (la nota la riassume già).
   expect(model).toContain('**Raccogli i fatti, non andare a memoria**: `git status --short` e i test.\n   Ciò che non hai verificato va in ipotesi.')
   expect(model).not.toContain('**Scrivi** il file')
   expect(model).toContain('- Autosufficiente\n- Solo fatti verificati')
   expect(model).not.toContain('Variante agente')
   expect(model).not.toContain('quello della nota')
+})
+
+test('parseVerdict: le NOTE prima delle LACUNE non entrano nelle lacune e non cambiano il verdetto', () => {
+  const answer = (gaps: string, verdict: string) => `NOTE:\n- aggiungere il fuso\nLACUNE: ${gaps}\nVERDETTO: ${verdict}`
+  expect(parseVerdict(answer('nessuna', 'completo'))).toEqual({ isComplete: true, gaps: 'nessuna' })
+  expect(parseVerdict(answer('\n- manca il prossimo passo', 'da integrare'))).toEqual({ isComplete: false, gaps: '- manca il prossimo passo' })
 })
 
 test('handoffModel: punti del validatore solo dal blocco numerato, anche con CRLF e senza «Rispondi esattamente»', () => {

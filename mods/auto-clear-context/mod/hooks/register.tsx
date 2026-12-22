@@ -280,7 +280,7 @@ const CHECK_TOOL_NAME = 'check_handoff'
 const CHECK_TOOL = 'mcp__auto-clear-context__check_handoff'
 const CHECK_TOOL_DESCRIPTION = [
   "Controllo scriptato di un handoff prima del validatore: sezioni, branch/head, dimensione, percorsi citati",
-  'in Modifiche e Riferimenti, git status. Risponde "controllo superato" o l\'elenco delle lacune.',
+  'in Modifiche e Riferimenti, una prova per ogni voce di Stato verificato e Fatto quando, git status. Risponde "controllo superato" o l\'elenco delle lacune.',
 ].join(' ')
 const CHECK_TOOL_SCHEMA = {
   type: 'object',

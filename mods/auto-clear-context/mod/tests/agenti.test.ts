@@ -312,7 +312,7 @@ const validator = (id: string) => ({ id, type: 'auto-clear-context:handoff-valid
 const teammate = [{ id: 'a1', teammateId: 'pose@t', type: 'general-purpose', description: 'x', status: 'running' }, validator('v1'), validator('v2')]
 // Un handoff completo (sezioni, branch e head): passa il controllo scriptato e arriva al validatore.
 const SECTIONS = ['Obiettivo', "Vincoli dell'utente", 'Stato verificato', 'Modifiche', 'Decisioni', 'Strade escluse', 'Ipotesi da verificare', 'Task', 'Metodo di coordinamento', 'Riferimenti', 'Verifica alla ripresa']
-const BODY = SECTIONS.map(name => `## ${name}\nnessuno\n`).join('\n')
+const BODY = SECTIONS.map(name => `## ${name}\n${name === 'Obiettivo' ? '- Fatto quando: `npm test` → verdi' : 'nessuno'}\n`).join('\n')
 const ready = (extra = '') => `---\nstatus: ready\nagent: a1\nbranch: main\nhead: abc1234\n${extra}---\n# Handoff\n\n${BODY}\n## Prossimo passo immediato\nFare x.\n`
 const done = (agentId: string, answer = 'ok') =>
   ({ answer, durationMs: 1, isAborted: false, turnId: `t-${agentId}`, reason: 'answer', agentId }) as never
