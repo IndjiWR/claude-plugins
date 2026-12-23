@@ -85,7 +85,7 @@ export const handoffModel = (skillText: string, validatorText: string, agentId: 
     template,
     '```',
     ...(rules === '' ? [] : ['Regole:', rules]),
-    'Prima passa un controllo scriptato, e ogni sua lacuna ti rimanda indietro: tutte le sezioni, al più 9.000 caratteri, percorsi esistenti in «Modifiche» e «Riferimenti», `branch`/`head` uguali a git, file sporchi alla riga «Non committato», una prova con esito (comando, o tool, commit, parole dell\'utente) per ogni voce di «Stato verificato» e di «Fatto quando».',
+    'Prima passa un controllo scriptato, e ogni sua lacuna ti rimanda indietro: tutte le sezioni, al più 10.500 caratteri (oltre 9.000 solo un avviso: non accorciare), percorsi esistenti in «Modifiche» e «Riferimenti», `branch`/`head` uguali a git, file sporchi alla riga «Non committato», una prova con esito (comando, o tool, commit, parole dell\'utente) per ogni voce di «Stato verificato» e di «Fatto quando».',
     'Poi il validatore controlla questi punti; ti rimanda indietro solo una mancanza che impedisce la ripresa:',
     points,
   ].join('\n')

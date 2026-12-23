@@ -133,7 +133,7 @@ test('handoffModel: modello della skill e punti del validatore, frontmatter da a
   expect(model).toContain('2. **Prossimo passo immediato**: una sola azione concreta.')
   expect(model).not.toContain('VERDETTO')
   // I controlli dello script, che il validatore non ripete: chi scrive deve conoscerli.
-  for (const check of ['9.000 caratteri', 'percorsi', '`branch`/`head`', '«Non committato»', '«Stato verificato»', '«Fatto quando»']) expect(model).toContain(check)
+  for (const check of ['al più 10.500 caratteri', 'oltre 9.000 solo un avviso', 'percorsi', '`branch`/`head`', '«Non committato»', '«Stato verificato»', '«Fatto quando»']) expect(model).toContain(check)
   expect(model).toContain('impedisce la ripresa')
   // Il passo «Raccogli i fatti» e le regole della skill, non la variante agente (la nota la riassume già).
   expect(model).toContain('**Raccogli i fatti, non andare a memoria**: `git status --short` e i test.\n   Ciò che non hai verificato va in ipotesi.')

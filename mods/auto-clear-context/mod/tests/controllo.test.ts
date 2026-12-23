@@ -62,16 +62,38 @@ test('handoffChecks: handoff completo, nessuna lacuna; percorsi di Modifiche e R
   expect(pathsOf(handoff())).toEqual(['src/a.ts', 'docs/spec.md'])
 })
 
-test('handoffChecks: sezioni mancanti, frontmatter senza branch e head, troppo lungo', () => {
+test('handoffChecks: sezioni mancanti, frontmatter senza branch e head', () => {
   const short = handoff({ front: 'session: s1' }).replace(/## Strade escluse\n- nessuna\n/, '')
   const gaps = handoffChecks(short).gaps
   expect(gaps).toContain('sezione mancante: «## Strade escluse»')
   expect(gaps).toContain('frontmatter senza branch')
   expect(gaps).toContain('frontmatter senza head')
-  const long = handoff({ extra: 'x'.repeat(9_000) })
-  expect(handoffChecks(long).gaps.some(gap => gap.includes('massimo 9.000'))).toBe(true)
   // «Lavoro interrotto» non è obbligatoria
   expect(handoffChecks(handoff()).gaps.some(gap => gap.includes('Lavoro interrotto'))).toBe(false)
+})
+
+// Un handoff valido lungo esattamente `length` caratteri.
+const sized = (length: number) => handoff({ extra: 'x'.repeat(length - handoff().length) })
+
+test('handoffChecks: fino a 9.000 caratteri né avvisi né lacune', () => {
+  expect(sized(9_000).length).toBe(9_000)
+  expect(handoffChecks(sized(9_000))).toMatchObject({ gaps: [], notices: [] })
+})
+
+test('handoffChecks: da 9.001 a 10.500 caratteri un avviso che dice di non accorciare, nessuna lacuna', () => {
+  for (const length of [9_001, 10_500]) {
+    const { gaps, notices } = handoffChecks(sized(length))
+    expect(gaps).toEqual([])
+    expect(notices.length).toBe(1)
+    expect(notices[0]).toContain(`${length} caratteri`)
+    expect(notices[0]).toContain('non accorciarlo')
+  }
+})
+
+test('handoffChecks: oltre 10.500 caratteri una lacuna, senza avviso', () => {
+  const { gaps, notices } = handoffChecks(sized(10_501))
+  expect(gaps).toEqual(['handoff di 10501 caratteri: massimo 10.500'])
+  expect(notices).toEqual([])
 })
 
 test('handoffChecks: niente falsi positivi su comandi, simboli, glob, URL, branch e placeholder', () => {
@@ -160,6 +182,19 @@ test('check_handoff: tutto a posto, una riga «controllo superato»', async ($, 
   expect(await call($)).toBe('controllo superato')
   // git nel cwd di chi chiama
   expect(state.runs.every(run => run.join(' ').startsWith('git '))).toBe(true)
+})
+
+test('check_handoff: tra 9.001 e 10.500 caratteri controllo superato con avviso, oltre lacuna', async ($, on) => {
+  const state = world(on)
+  state.exists.add('/repo/.claude/worktrees/wt/src/a.ts')
+  state.exists.add('/repo/docs/spec.md')
+  state.files.set(PATH, sized(9_001))
+  const out = await call($)
+  expect(out.startsWith('controllo superato\navviso: ')).toBe(true)
+  expect(out).toContain('non accorciarlo')
+  expect(out).not.toContain('lacune')
+  state.files.set(PATH, sized(10_501))
+  expect(await call($)).toBe('lacune (1):\n- handoff di 10501 caratteri: massimo 10.500')
 })
 
 test('check_handoff: percorso mancante, branch e head diversi, file sporco non citato', async ($, on) => {

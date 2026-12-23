@@ -2019,8 +2019,8 @@ export const register: Register = (on, options) => {
     if (typeof path !== 'string' || path.trim() === '') return { result: 'manca path: il percorso dell\'handoff' }
     const agentCwd = e.agentId === undefined ? undefined : (await orElse(findAgent($, e.agentId), undefined))?.cwd
     const cwd = agentCwd ?? (await orElse($.session.cwd(), undefined)) ?? (await paths($)).root
-    const { gaps } = await checkHandoff($, path.trim(), cwd)
-    return { result: checkLine(gaps) }
+    const { gaps, notices } = await checkHandoff($, path.trim(), cwd)
+    return { result: checkLine(gaps, notices) }
   }).catch(() => ({ result: 'controllo non riuscito: la lettura della mod non è riuscita' }))
 
   // Ogni tool, dopo i hook con matcher (context_usage risponde da sé e non arriva qui): le

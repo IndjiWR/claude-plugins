@@ -19,7 +19,8 @@ Un handoff buono di solito ha zero lacune: non cercarne per forza.
 
 **Che cosa non segnalare**, nemmeno in NOTE:
 - `status`, `rounds`, `validated_at`, `validated_hash`: si compilano dopo di te, `status: draft` o `ready` è normale;
-- ciò che ha già controllato lo script della mod: sezioni presenti, dimensione, percorsi, `branch`/`head`, `git status`,
+- la lunghezza del file: il limite (10.500 caratteri) lo applica lo script, non chiedere di accorciare;
+- ciò che ha già controllato lo script della mod: sezioni presenti, percorsi, `branch`/`head`, `git status`,
   un comando o una prova per ogni voce di «Stato verificato» e di «Fatto quando». Vale anche una prova senza comando
   (esito di un tool, commit, parole dell'utente);
 - le righe «Poi» sotto «Prossimo passo immediato» e l'assenza di «Lavoro interrotto»: il formato le prevede;

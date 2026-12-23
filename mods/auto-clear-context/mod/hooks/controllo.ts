@@ -19,7 +19,9 @@ const REQUIRED = [
   'Prossimo passo immediato',
 ]
 const PATH_SECTIONS = ['Modifiche', 'Riferimenti']
-export const MAX_CHARS = 9_000
+// Oltre SOFT_CHARS solo un avviso (accorciare per pochi caratteri costa più di quanto renda), oltre MAX_CHARS una lacuna.
+const SOFT_CHARS = 9_000
+const MAX_CHARS = 10_500
 
 // Righe in cui un percorso può mancare di proposito: file rimossi, da creare, spostati; «Non committato» ha il suo controllo.
 const SKIP_LINE = /rimoss|eliminat|cancellat|non esist|da creare|va creat|spostat|rinominat|removed|deleted|non committato/i
@@ -219,6 +221,7 @@ export type CitedPath = { path: string; section: string; near: string[] }
 
 export const handoffChecks = (text: string) => {
   const gaps: string[] = []
+  const notices: string[] = []
   const sections = sectionsOf(text)
   const names = sections.map(section => norm(section.name))
   for (const name of REQUIRED) {
@@ -229,7 +232,10 @@ export const handoffChecks = (text: string) => {
   const head = fieldOf(front, 'head')
   if (branch === undefined) gaps.push('frontmatter senza branch')
   if (head === undefined && !/nessun repo/i.test(branch ?? '')) gaps.push('frontmatter senza head')
-  if (text.length > MAX_CHARS) gaps.push(`handoff di ${text.length} caratteri: massimo 9.000`)
+  if (text.length > MAX_CHARS) gaps.push(`handoff di ${text.length} caratteri: massimo 10.500`)
+  else if (text.length > SOFT_CHARS) {
+    notices.push(`handoff di ${text.length} caratteri, oltre i 9.000 consigliati ma accettato: non accorciarlo`)
+  }
   gaps.push(...proofGaps(text, sections))
   const paths: CitedPath[] = []
   let isDeclaredClean = false
@@ -248,7 +254,7 @@ export const handoffChecks = (text: string) => {
       }
     }
   }
-  return { gaps, paths, branch, head, isDeclaredClean }
+  return { gaps, notices, paths, branch, head, isDeclaredClean }
 }
 
 // I file di `git status --short`, senza `.claude/handoff/` (e `.claude/` intera quando git la riassume) né `.DS_Store`.
@@ -314,17 +320,18 @@ const sameHead = (a: string, b: string) => {
 
 // Funzioni dichiarate (non espressioni): il motore segue $ oltre un import solo in una dichiarazione.
 // Il controllo intero: testo, percorsi (cwd di chi scrive, poi radice del repo principale), branch/HEAD e git status nel cwd.
-export async function checkHandoff($: EngineInterface, path: string, cwd: string): Promise<{ gaps: string[] }> {
+export async function checkHandoff($: EngineInterface, path: string, cwd: string): Promise<{ gaps: string[]; notices: string[] }> {
   const base = trimSlash(cwd)
   const file = path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) ? path : join(base, path)
   let text: string
   try {
     text = await $.fs.read(file)
   } catch {
-    return { gaps: [`handoff non leggibile: ${file}`] }
+    return { gaps: [`handoff non leggibile: ${file}`], notices: [] }
   }
   const checks = handoffChecks(text)
   const gaps = [...checks.gaps]
+  const { notices } = checks
   const common = await git($, base, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   const commonDir = trimSlash(common.out.trim())
   const root = common.ok && commonDir.endsWith('/.git') && commonDir.length > 5 ? commonDir.slice(0, -5) : base
@@ -339,7 +346,7 @@ export async function checkHandoff($: EngineInterface, path: string, cwd: string
     if ((await existsAny($, candidates)) === false) gaps.push(`percorso non trovato: \`${cited.path}\` («${cited.section}»)`)
   }
   const branch = await git($, base, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  if (!branch.ok) return { gaps }
+  if (!branch.ok) return { gaps, notices }
   const current = branch.out.trim()
   if (checks.branch !== undefined && current !== 'HEAD' && checks.branch !== current) {
     gaps.push(`branch nel frontmatter «${checks.branch}», in git «${current}»`)
@@ -356,9 +363,12 @@ export async function checkHandoff($: EngineInterface, path: string, cwd: string
       if (!isCited(text, dirty)) gaps.push(`file non committato e non citato: \`${dirty}\` (riga «Non committato» di «Modifiche»)`)
     }
   }
-  return { gaps }
+  return { gaps, notices }
 }
 
-// La riga del tool check_handoff.
-export const checkLine = (gaps: readonly string[]) =>
-  gaps.length === 0 ? 'controllo superato' : `lacune (${gaps.length}):\n${gaps.map(gap => `- ${gap}`).join('\n')}`
+// La risposta del tool check_handoff: l'esito, poi gli avvisi, che non chiedono correzioni.
+export const checkLine = (gaps: readonly string[], notices: readonly string[]) =>
+  [
+    gaps.length === 0 ? 'controllo superato' : `lacune (${gaps.length}):\n${gaps.map(gap => `- ${gap}`).join('\n')}`,
+    ...notices.map(notice => `avviso: ${notice}`),
+  ].join('\n')
